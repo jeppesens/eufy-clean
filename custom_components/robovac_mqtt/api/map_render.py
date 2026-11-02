@@ -175,16 +175,18 @@ def _base_image(md: MapData, overlay: MapOverlay) -> Image.Image:
             palette = list(_REALTIME_PALETTE)
         else:
             # Real-time walls/floor, coloured by the (possibly offset) room mask.
+            # Both grids use world = origin + pixel * res, so grid pixel (x, y)
+            # covers mask cell (x + dx, y + dy); see MapData.room_id_at_normalized.
             ow, oh = md.room_outline_width, md.room_outline_height
             dx = round((md.origin_x - md.room_outline_origin_x) / res)
             dy = round((md.origin_y - md.room_outline_origin_y) / res)
             merged = bytearray(w * h)
             for y in range(h):
-                ry = y - dy
+                ry = y + dy
                 row = y * w
                 for x in range(w):
                     pv = pixels[row + x]
-                    rx = x - dx
+                    rx = x + dx
                     value = (60 << 2) | pv
                     if 0 <= rx < ow and 0 <= ry < oh and pv != 1:
                         rbyte = outline[ry * ow + rx]  # type: ignore[index]
@@ -240,7 +242,9 @@ def _room_label_anchors(md: MapData) -> dict[int, tuple[float, float]]:
                     d = (x - cx) ** 2 + (y - cy) ** 2
                     if d < best_d:
                         best, best_d = (x, y), d
-        anchors[rid] = (best[0] + dx, best[1] + dy)
+        # Mask cell (mx, my) is grid pixel (mx - dx, my - dy): the inverse of the
+        # grid -> mask lookup in _base_image.
+        anchors[rid] = (best[0] - dx, best[1] - dy)
     return anchors
 
 

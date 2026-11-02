@@ -7,6 +7,7 @@ from PIL import Image
 
 from custom_components.robovac_mqtt.api.map_render import (
     MapOverlay,
+    _room_label_anchors,
     render_map,
     room_color,
 )
@@ -150,3 +151,80 @@ def test_a_point_outside_every_room_is_no_room_without_a_room_list():
     md = _outline_map(rid_at=lambda x, y: 1 if x < 10 else 0, room_names={})
     assert md.room_id_at_normalized(0.1, 0.5) == 1
     assert md.room_id_at_normalized(0.9, 0.5) is None
+
+
+# ---------------------------------------------------------------------------
+# Room mask with its own origin (offset from the floor grid)
+#
+# A plain Map update keeps the cached RoomOutline from the last MapBackup, so once
+# the floor canvas grows (e.g. the lidar sees through a doorway) the two grids no
+# longer share an origin. Both use world = origin + pixel * res, so floor pixel x
+# covers mask column x + (origin_x - room_outline_origin_x) / res, and mask column
+# mx sits at floor x = mx - that offset. These tests fix the direction on each axis.
+# ---------------------------------------------------------------------------
+
+_FREE_2BPP = 0xAA  # four FREE (2) pixels per byte
+
+
+def _offset_map(width, height, ro_width, ro_height, ro_origin, room_id=5) -> MapData:
+    """A real-time floor of FREE pixels plus a one-room mask at a different origin."""
+    return MapData(
+        raw_pixels=bytes([_FREE_2BPP]) * ((width * height + 3) // 4),
+        width=width,
+        height=height,
+        resolution=5,
+        origin_x=0,
+        origin_y=0,
+        room_pixels=bytes([(room_id << 2) | 2]) * (ro_width * ro_height),
+        room_outline_width=ro_width,
+        room_outline_height=ro_height,
+        room_outline_origin_x=ro_origin[0],
+        room_outline_origin_y=ro_origin[1],
+        room_names={room_id: "Room"},
+    )
+
+
+def _is_room(image: Image.Image, gx: int, gy: int, h: int, cell: int) -> bool:
+    """Whether grid cell (gx, gy), Y up, is drawn in room 5's colour."""
+    pixel = image.getpixel((gx * cell + cell // 2, (h - 1 - gy) * cell + cell // 2))
+    return pixel[:3] == room_color(5)
+
+
+def test_offset_room_mask_colours_the_right_columns():
+    """Floor 20x4 spans world x 0..95 cm; the 15-wide mask starts at x 25 cm,
+    so it covers floor columns 5..19 and columns 0..4 stay plain floor."""
+    md = _offset_map(20, 4, 15, 4, ro_origin=(25, 0))
+    image = _png(render_map(md, MapOverlay(show_labels=False), max_px=200))  # 10 px/cell
+    assert [_is_room(image, x, 1, 4, 10) for x in range(20)] == [False] * 5 + [True] * 15
+
+
+def test_offset_room_mask_colours_the_right_rows():
+    """Same on the y axis: the 15-tall mask starts at world y 25 cm, so it covers
+    floor rows 5..19 (Y up) and rows 0..4 stay plain floor."""
+    md = _offset_map(4, 20, 4, 15, ro_origin=(0, 25))
+    image = _png(render_map(md, MapOverlay(show_labels=False), max_px=200))  # 10 px/cell
+    assert [_is_room(image, 1, y, 20, 10) for y in range(20)] == [False] * 5 + [True] * 15
+
+
+def test_label_anchor_is_placed_in_floor_coordinates():
+    """A room that is a single mask cell gets its label on the floor cell covering
+    the same world point. Mask cell (4, 2) at mask origin (25, -10) cm is world
+    (45, 0) cm, which is floor cell (9, 0) on a floor at origin (0, 0)."""
+    ow, oh = 10, 4
+    mask = bytearray([60 << 2]) * (ow * oh)  # 60 = background
+    mask[2 * ow + 4] = 3 << 2
+    md = MapData(
+        raw_pixels=bytes([_FREE_2BPP]) * (20 * 6 // 4),
+        width=20,
+        height=6,
+        resolution=5,
+        origin_x=0,
+        origin_y=0,
+        room_pixels=bytes(mask),
+        room_outline_width=ow,
+        room_outline_height=oh,
+        room_outline_origin_x=25,
+        room_outline_origin_y=-10,
+        room_names={3: "Study"},
+    )
+    assert _room_label_anchors(md) == {3: (9, 0)}
