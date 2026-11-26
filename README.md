@@ -106,6 +106,7 @@ The vacuum entity also exposes `error_codes` and `warn_codes`, the lists from th
 |--------|-------|
 | Battery level | % |
 | Charging status | Binary |
+| Job in progress | Binary, novel MQTT robots. On during a clean and while the robot or dock reports washing, emptying or drying |
 | Work status & mode | Retained across docking |
 | Cleaning area | Retained until next clean |
 | Total cleaning area / time / count | Lifetime stats |
