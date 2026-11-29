@@ -3,13 +3,14 @@
 # pylint: disable=redefined-outer-name
 
 
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import PERCENTAGE, EntityCategory
 
-from custom_components.robovac_mqtt.models import VacuumState
+from custom_components.robovac_mqtt.models import RobotPosition, VacuumState
 from custom_components.robovac_mqtt.sensor import (
     CurrentRoomSensorEntity,
     RoboVacSensor,
@@ -311,15 +312,27 @@ async def test_map_channel_sensors_follow_receives_map(receives_map, expected):
 
 
 def test_current_room_sensor_values_and_unknown(mock_coordinator):
-    mock_coordinator.current_room.return_value = (7, "Bathroom")
+    mock_coordinator.robot_position = RobotPosition(
+        room_id=7, room_name="Bathroom", x_cm=-120, y_cm=45, heading_deg=270, map_id=3
+    )
     sensor = CurrentRoomSensorEntity(mock_coordinator)
     assert sensor.unique_id == "test_id_current_room"
     assert sensor.native_value == "Bathroom"
-    assert sensor.extra_state_attributes == {"room_id": 7, "room_name": "Bathroom"}
-    mock_coordinator.current_room.return_value = (7, None)
+    assert sensor.extra_state_attributes == {
+        "room_id": 7, "room_name": "Bathroom",
+        "x_cm": -120, "y_cm": 45, "heading_deg": 270, "map_id": 3,
+    }
+    mock_coordinator.robot_position = replace(mock_coordinator.robot_position, room_name=None)
     assert sensor.native_value == "Room 7"
-    mock_coordinator.current_room.return_value = (0, None)
+    mock_coordinator.robot_position = replace(mock_coordinator.robot_position, room_id=0)
     assert sensor.native_value == "Room 0"  # room id 0 is a real room
-    mock_coordinator.current_room.return_value = (None, None)
+    # Off the room mask (a doorway): the position stays, the room is unknown.
+    mock_coordinator.robot_position = replace(mock_coordinator.robot_position, room_id=None)
     assert sensor.native_value is None
-    assert sensor.extra_state_attributes == {"room_id": None, "room_name": None}
+    assert sensor.extra_state_attributes["x_cm"] == -120
+    mock_coordinator.robot_position = None
+    assert sensor.native_value is None
+    assert sensor.extra_state_attributes == {
+        "room_id": None, "room_name": None,
+        "x_cm": None, "y_cm": None, "heading_deg": None, "map_id": None,
+    }
