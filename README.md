@@ -119,9 +119,21 @@ The vacuum entity also exposes `error_codes` and `warn_codes`, the lists from th
 
 Novel MQTT vacuums with a live map stream expose a **Current Room** sensor
 (`sensor.<device>_current_room`). It reports the robot's physical room using its
-live map position and room mask, with `room_id` and `room_name` attributes.
-The sensor updates when the resolved room changes, independently of the selected
-cleaning target. Tested on the Eufy X10 Pro Omni.
+live map position and room mask, independently of the selected cleaning target.
+Tested on the Eufy X10 Pro Omni.
+
+| Attribute | Notes |
+|-----------|-------|
+| `room_id`, `room_name` | The room under the robot; room id 0 is a real room |
+| `x_cm`, `y_cm` | Position in centimetres, in the map's own frame (the frame of the map camera's `calibration_points`; not the `robot_position_*_raw` sensors) |
+| `heading_deg` | 0-359, counter-clockwise from the map's +x axis; empty at the dock |
+| `map_id` | The map the position belongs to (as the Active Map sensor) |
+
+The sensor follows the map camera: while the robot is docked (or idle in the
+dock) it reports the dock position. A room change is written at once; otherwise
+the state is only written when the robot moved at least 10 cm or turned at least
+15 degrees, and at most every 2 seconds, so dashboards and the recorder are not
+flooded while it cleans.
 
 The state is `unknown` until a valid position and room mask are available. An
 unnamed room displays `Room <ID>`. Doorway boundaries can briefly resolve to

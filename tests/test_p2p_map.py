@@ -574,7 +574,7 @@ async def test_a_queued_session_steps_aside_if_things_changed_while_waiting_for_
 
 
 @pytest.mark.asyncio
-async def test_current_room_comes_from_the_p2p_pose_on_local_tuya_robots(hass):
+async def test_robot_position_comes_from_the_p2p_pose_on_local_tuya_robots(hass):
     """There is no MQTT pose stream here, so the sensor must resolve the room from the P2P pose."""
     coordinator = _local_coordinator(hass)
     coordinator.p2p = _feed(hass)
@@ -586,9 +586,15 @@ async def test_current_room_comes_from_the_p2p_pose_on_local_tuya_robots(hass):
         pose=Pose(5, 5, 0),  # world cm -> grid cell (1, 1) at 5 cm per cell
     )
     coordinator._map_data = build_map_data(coordinator.p2p.state)
-    assert coordinator.current_room() == (0, "Kitchen")  # room 0 is a real room
+    position = coordinator._live_robot_position()
+    assert (position.room_id, position.room_name) == (0, "Kitchen")  # room 0 is a real room
+    assert (position.x_cm, position.y_cm, position.heading_deg) == (5, 5, 0)
     coordinator.p2p.decoder.state.pose = Pose(16, 5, 0)
-    assert coordinator.current_room() == (1, "Hall")
+    assert coordinator._live_robot_position().room_name == "Hall"
+    # Docked, the map draws the robot on the dock and so does the position.
+    coordinator.p2p.decoder.state.docks = [Pose(15, 10, 157)]
+    coordinator.data = replace(coordinator.data, activity="docked")
+    assert coordinator.robot_pose() == (15, 10, None)
 
 
 @pytest.mark.asyncio

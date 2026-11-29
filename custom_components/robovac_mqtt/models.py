@@ -29,6 +29,24 @@ class AccessoryState:
     dirty_waterfilter_usage: int = 0
 
 
+@dataclass(frozen=True)
+class RobotPosition:
+    """Where the robot is on its map, as the map camera draws it.
+
+    ``x_cm``/``y_cm`` are in the map's world frame: centimetres, the frame of
+    ``MapData.origin_x``/``origin_y`` (grid cell = (x - origin_x) / resolution).
+    At the dock this is the dock position and ``heading_deg`` is None. The
+    heading is counter-clockwise from the map's +x axis, 0-359.
+    """
+
+    room_id: int | None
+    room_name: str | None
+    x_cm: int
+    y_cm: int
+    heading_deg: int | None
+    map_id: int | None
+
+
 @dataclass
 class VacuumState:
     """Represent the complete state of a Eufy vacuum."""

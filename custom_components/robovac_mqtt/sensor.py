@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import asdict, fields
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -36,6 +37,7 @@ from .entity import (
     filter_supported_entities,
 )
 from .errors import error_attributes, error_sensor_value
+from .models import RobotPosition
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -596,7 +598,7 @@ class RoboVacSensor(CoordinatorEntity[EufyCleanCoordinator], SensorEntity):
 
 
 class CurrentRoomSensorEntity(RoboVacSensor):
-    """Physical room determined from the robot's live map position."""
+    """Physical room and map position from the robot's live map pose."""
 
     def __init__(self, coordinator: EufyCleanCoordinator) -> None:
         super().__init__(
@@ -611,19 +613,23 @@ class CurrentRoomSensorEntity(RoboVacSensor):
         )
 
     def _room_value(self) -> str | None:
-        room_id, room_name = self.coordinator.current_room()
-        return (room_name or f"Room {room_id}") if room_id is not None else None
+        position = self.coordinator.robot_position
+        if position is None or position.room_id is None:
+            return None
+        return position.room_name or f"Room {position.room_id}"
 
     def _room_attributes(self) -> dict[str, Any]:
-        room_id, room_name = self.coordinator.current_room()
-        return {"room_id": room_id, "room_name": room_name}
+        position = self.coordinator.robot_position
+        if position is None:
+            return {f.name: None for f in fields(RobotPosition)}
+        return asdict(position)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass,
-                f"{DOMAIN}_{self.coordinator.device_id}_current_room_updated",
+                f"{DOMAIN}_{self.coordinator.device_id}_robot_position_updated",
                 self._handle_room_update,
             )
         )

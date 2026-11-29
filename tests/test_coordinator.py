@@ -1,6 +1,7 @@
 """Unit tests for the EufyCleanCoordinator."""
 
 import io
+import json
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,10 +13,14 @@ from PIL import Image
 from custom_components.robovac_mqtt.api.map_render import render_map
 from custom_components.robovac_mqtt.api.map_stream import MapData
 from custom_components.robovac_mqtt.const import DPS_MAP, WORK_STATE_REMOTE_CTRL
-from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
-from custom_components.robovac_mqtt.models import VacuumState
+from custom_components.robovac_mqtt.coordinator import (
+    EufyCleanCoordinator,
+    _moved_or_turned,
+)
+from custom_components.robovac_mqtt.models import RobotPosition, VacuumState
 from custom_components.robovac_mqtt.proto.cloud.control_pb2 import ModeCtrlRequest
-from custom_components.robovac_mqtt.utils import decode
+from custom_components.robovac_mqtt.proto.cloud.stream_pb2 import DynamicData
+from custom_components.robovac_mqtt.utils import decode, encode_varint
 
 # pylint: disable=redefined-outer-name
 
@@ -330,8 +335,8 @@ async def test_async_send_command(mock_hass, mock_login):
     mock_client.send_command.assert_called_with(cmd)
 
 
-def test_async_shutdown_timers_cancels_both(mock_hass, mock_login):
-    """Test that async_shutdown_timers cancels dock and segment timers."""
+def test_async_shutdown_timers_cancels_all(mock_hass, mock_login):
+    """Test that async_shutdown_timers cancels dock, segment and position timers."""
     device_info = {
         "deviceId": "test_id",
         "deviceModel": "T2118",
@@ -343,13 +348,17 @@ def test_async_shutdown_timers_cancels_both(mock_hass, mock_login):
     mock_segment_cancel = MagicMock()
     coordinator._dock_idle_cancel = mock_dock_cancel
     coordinator._segment_update_cancel = mock_segment_cancel
+    mock_position_cancel = MagicMock()
+    coordinator._position_publish_cancel = mock_position_cancel
 
     coordinator.async_shutdown_timers()
 
     mock_dock_cancel.assert_called_once()
     mock_segment_cancel.assert_called_once()
+    mock_position_cancel.assert_called_once()
     assert coordinator._dock_idle_cancel is None
     assert coordinator._segment_update_cancel is None
+    assert coordinator._position_publish_cancel is None
 
 
 def test_async_shutdown_timers_noop_when_no_timers(mock_hass, mock_login):
@@ -797,68 +806,175 @@ def current_room_coordinator():
     return coord
 
 
-@pytest.mark.parametrize("pixel,expected", [
+@pytest.mark.parametrize("point,expected", [
     ((0, 0), (7, "Bathroom")), ((3, 0), (8, "Hallway")),
     ((0, 2), (9, "Living Room")), ((3, 2), (9, "Living Room")),
-    (None, (None, None)), ((-1, 0), (None, None)), ((4, 0), (None, None)),
+    ((-1, 0), (None, None)), ((4, 0), (None, None)),
 ])
-def test_physical_room(current_room_coordinator, pixel, expected):
+def test_physical_room(current_room_coordinator, point, expected):
     coordinator = current_room_coordinator
-    coordinator._robot_pixel = pixel
+    # The DPS 179 coordinates are another frame and must not be used.
     coordinator.data.robot_position_x = 14522
     coordinator.data.robot_position_y = 2410
     coordinator.data.active_room_ids = [8]
-    assert coordinator.current_room() == expected
+    assert coordinator.room_at_position(*point) == expected
 
 
 def test_missing_map_or_mask(current_room_coordinator):
     coordinator = current_room_coordinator
-    coordinator._robot_pixel = (0, 0)
     coordinator._map_data.room_pixels = None
-    assert coordinator.current_room() == (None, None)
+    assert coordinator.room_at_position(0, 0) == (None, None)
     coordinator._map_data = None
-    assert coordinator.current_room() == (None, None)
+    assert coordinator.room_at_position(0, 0) == (None, None)
 
 
 @pytest.mark.parametrize("width,height", [(0, 3), (4, 0), (-1, 3)])
 def test_invalid_dimensions(current_room_coordinator, width, height):
     coordinator = current_room_coordinator
-    coordinator._robot_pixel = (0, 0)
     coordinator._map_data.width = width
     coordinator._map_data.height = height
-    assert coordinator.current_room() == (None, None)
-
-
-def test_only_room_changes_signal(current_room_coordinator):
-    coordinator = current_room_coordinator
-    coordinator.async_update_listeners = MagicMock()
-    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send") as send:
-        coordinator._robot_pixel = (0, 0)
-        coordinator._update_current_room()
-        coordinator._robot_pixel = (1, 1)
-        coordinator._update_current_room()
-        assert send.call_count == 1
-        coordinator._robot_pixel = (2, 1)
-        coordinator._update_current_room()
-        assert send.call_count == 2
-        coordinator._map_data.room_names[8] = "Renamed Hallway"
-        coordinator._update_current_room()
-        assert send.call_count == 3
-        coordinator._robot_pixel = None
-        coordinator._update_current_room()
-        assert send.call_count == 4
-        coordinator._update_current_room()
-        assert send.call_count == 4
-        coordinator.async_update_listeners.assert_not_called()
+    assert coordinator.room_at_position(0, 0) == (None, None)
 
 
 def test_current_room_name_fallback(current_room_coordinator):
     coordinator = current_room_coordinator
-    coordinator._robot_pixel = (0, 0)
     coordinator._map_data.room_names.clear()
-    assert coordinator.current_room() == (7, None)
+    assert coordinator.room_at_position(0, 0) == (7, None)
     coordinator.data.rooms = [{"id": 7, "name": "Bathroom"}]
-    assert coordinator.current_room() == (7, "Bathroom")
+    assert coordinator.room_at_position(0, 0) == (7, "Bathroom")
+
+
+def _pose_message(x: int, y: int, theta: int = 0) -> bytes:
+    """A biz/ map-stream message carrying a DynamicData robot pose."""
+    message = DynamicData()
+    message.cur_pose.x, message.cur_pose.y, message.cur_pose.theta = x, y, theta
+    body = message.SerializeToString()
+    hex_data = (encode_varint(len(body)) + body).hex()
+    return json.dumps({"payload": {"data": {"channel_id": 3, "data": hex_data}}}).encode()
+
+
+@pytest.fixture
+def position_coordinator():
+    """A 2 m x 20 cm map at 5 cm per cell: Kitchen for x < 0, Hall from x = 0."""
+    coord = EufyCleanCoordinator(
+        MagicMock(), MagicMock(),
+        {"deviceId": "test", "deviceName": "Vacuum cleaner", "deviceModel": "T2351"},
+    )
+    coord._map_data = MapData(
+        raw_pixels=b"", width=40, height=4, origin_x=-100, origin_y=-10, resolution=5,
+        room_pixels=bytes((1 if x < 20 else 2) << 2 for _y in range(4) for x in range(40)),
+        room_outline_width=40, room_outline_height=4,
+        room_outline_origin_x=-100, room_outline_origin_y=-10,
+        room_names={1: "Kitchen", 2: "Hall"},
+    )
+    coord.data.map_id = 3
+    coord.data.activity = "cleaning"
+    coord._rerender_map = MagicMock()  # rendering is covered elsewhere
+    return coord
+
+
+def test_pose_message_becomes_the_robot_position(position_coordinator):
+    coordinator = position_coordinator
+    coordinator.async_update_listeners = MagicMock()
+    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send") as send:
+        coordinator._handle_biz_message(_pose_message(-50, 3, 157))  # 1.57 rad
+    assert coordinator.robot_position == RobotPosition(
+        room_id=1, room_name="Kitchen", x_cm=-50, y_cm=3, heading_deg=90, map_id=3
+    )
+    send.assert_called_once_with(coordinator.hass, "robovac_mqtt_test_robot_position_updated")
+    # Only the position sensor hears about poses, not every coordinator entity.
+    coordinator.async_update_listeners.assert_not_called()
+
+
+def test_a_pose_off_the_map_keeps_its_position_without_a_room(position_coordinator):
+    coordinator = position_coordinator
+    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
+        coordinator._handle_biz_message(_pose_message(500, 0))
+    assert coordinator.robot_position.room_id is None
+    assert (coordinator.robot_position.x_cm, coordinator.robot_position.y_cm) == (500, 0)
+
+
+@pytest.mark.parametrize("old,new,expected", [
+    ((0, 0, 0), (9, 0, 0), False),
+    ((0, 0, 0), (6, 8, 0), True),  # 10 cm diagonally
+    ((0, 0, 0), (0, 0, 14), False),
+    ((0, 0, 0), (0, 0, 15), True),
+    ((0, 0, 355), (0, 0, 5), False),  # 10 degrees across north
+    ((0, 0, 350), (0, 0, 5), True),
+    ((0, 0, 90), (0, 0, None), True),  # docked: the heading goes away
+])
+def test_moved_or_turned(old, new, expected):
+    def position(x, y, heading):
+        return RobotPosition(None, None, x, y, heading, None)
+    assert _moved_or_turned(position(*old), position(*new)) is expected
+
+
+def test_position_updates_are_throttled_but_room_changes_are_not(position_coordinator):
+    coordinator = position_coordinator
+    timer_cancel = MagicMock()
+    with (
+        patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send") as send,
+        patch("custom_components.robovac_mqtt.coordinator.async_call_later", return_value=timer_cancel) as later,
+        patch("custom_components.robovac_mqtt.coordinator.time") as clock,
+    ):
+        def pose_at(t, x, theta=0):
+            clock.monotonic.return_value = t
+            coordinator._handle_biz_message(_pose_message(x, 0, theta))
+
+        pose_at(100.0, -80)  # the first pose is written at once
+        assert send.call_count == 1
+        pose_at(100.5, -75)  # 5 cm: not worth a write
+        assert send.call_count == 1 and not later.called
+        pose_at(101.0, -70)  # 10 cm, but 1 s after the last write: wait 1 s
+        assert send.call_count == 1
+        later.assert_called_once()
+        assert later.call_args.args[1] == pytest.approx(1.0)
+        pose_at(101.5, -65)  # the timer is already running
+        assert later.call_count == 1
+
+        clock.monotonic.return_value = 102.0
+        later.call_args.args[2](None)  # the timer writes the latest pose
+        assert send.call_count == 2
+        assert coordinator.robot_position.x_cm == -65
+
+        pose_at(104.5, -65, 35)  # a 20 degree turn, 2.5 s later: at once
+        assert send.call_count == 3
+        assert coordinator.robot_position.heading_deg == 20
+
+        pose_at(105.0, -50, 35)  # moved, so a write is due in 1.5 s ...
+        assert later.call_count == 2
+        pose_at(105.1, 5, 35)  # ... but entering the Hall is written straight away
+        assert send.call_count == 4
+        timer_cancel.assert_called_once()
+        assert coordinator.robot_position.room_name == "Hall"
+
+
+@pytest.mark.parametrize("activity", ["docked", "idle"])
+def test_a_resting_robot_is_at_the_dock_like_on_the_map(position_coordinator, activity):
+    coordinator = position_coordinator
+    coordinator._robot_pose = (-40, 3, 157)
+    coordinator._dock_pixel = (30, 2)
+    assert coordinator.robot_pose() == (-40, 3, 157)  # cleaning: the live pose
+    coordinator.data.activity = activity
+    assert coordinator.robot_pose() == (50, 0, None)  # the dock cell, no heading
+    assert coordinator._live_robot_position() == RobotPosition(
+        room_id=2, room_name="Hall", x_cm=50, y_cm=0, heading_deg=None, map_id=3
+    )
+    coordinator._dock_pixel = None  # dock not seen yet: keep the last pose
+    assert coordinator.robot_pose() == (-40, 3, 157)
+
+
+@pytest.mark.asyncio
+async def test_restored_dock_gives_a_docked_robot_a_position(position_coordinator):
+    coordinator = position_coordinator
+    coordinator.data.activity = "docked"
+    coordinator._store = MagicMock(async_load=AsyncMock(return_value={"dock_pixel": [10, 1]}))
+    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send") as send:
+        await coordinator.async_load_storage()
+    assert coordinator.robot_position == RobotPosition(
+        room_id=1, room_name="Kitchen", x_cm=-50, y_cm=-5, heading_deg=None, map_id=3
+    )
+    send.assert_called_once()
 
 
 def test_calibration_points_match_the_renderer(mock_hass, mock_login):

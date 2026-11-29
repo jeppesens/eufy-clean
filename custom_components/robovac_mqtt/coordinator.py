@@ -44,7 +44,7 @@ from .api.map_stream import (
     try_extract_map_description,
 )
 from .api.p2p.mapdata import CHANGED_MAP, CHANGED_POSE, CHANGED_ROOMS, CHANGED_ZONES
-from .api.p2p.mapimage import build_map_data, build_overlay, world_to_grid
+from .api.p2p.mapimage import build_map_data, build_overlay
 from .api.parser import update_state
 from .const import (
     CONF_MAP_MAX_PX,
@@ -60,7 +60,7 @@ from .const import (
     is_s1_pro,
 )
 from .errors import screen_error_code
-from .models import VacuumState
+from .models import RobotPosition, VacuumState
 from .p2p_map import P2PMapFeed
 from .video_stream import RobotVideo
 
@@ -70,10 +70,26 @@ _CLOUD_POLL_INTERVAL = timedelta(seconds=30)
 _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
 
+# The robot position is written when the robot moved or turned this much, at
+# most every _POSITION_MIN_INTERVAL seconds; a room or map change is written at once.
+_POSITION_MIN_MOVE_CM = 10
+_POSITION_MIN_TURN_DEG = 15
+_POSITION_MIN_INTERVAL = 2.0
+
 
 def _px_dist(a: tuple[int, int], b: tuple[int, int]) -> float:
     """Euclidean distance between two pixel coords."""
     return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+
+
+def _moved_or_turned(old: RobotPosition, new: RobotPosition) -> bool:
+    """True when ``new`` is far enough from ``old`` to be worth a state write."""
+    if math.hypot(new.x_cm - old.x_cm, new.y_cm - old.y_cm) >= _POSITION_MIN_MOVE_CM:
+        return True
+    if old.heading_deg is None or new.heading_deg is None:
+        return old.heading_deg != new.heading_deg
+    turn = abs(new.heading_deg - old.heading_deg) % 360
+    return min(turn, 360 - turn) >= _POSITION_MIN_TURN_DEG
 
 
 class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
@@ -165,7 +181,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._map_data_chan_id: int | None = None
         self._map_data: MapData | None = None
         self._robot_pixel: tuple[int, int] | None = None
-        self._current_room: tuple[int | None, str | None] = (None, None)
+        # Last MQTT pose (x_cm, y_cm, theta rad*100); local Tuya uses the P2P pose.
+        self._robot_pose: tuple[int, int, int] | None = None
+        # What the robot position sensor shows: updated by _update_robot_position.
+        self.robot_position: RobotPosition | None = None
+        self._last_position_publish: float = 0.0
+        self._position_publish_cancel: CALLBACK_TYPE | None = None
         self._robot_trail: list[tuple[int, int]] = []
         self._dock_pixel: tuple[int, int] | None = None
         self._dock_arrival_time: float | None = None
@@ -400,7 +421,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
     def _on_p2p_change(self, changed: set[str]) -> None:
         self._apply_p2p_map(changed)
         if CHANGED_POSE in changed or CHANGED_MAP in changed:
-            self._update_current_room()
+            self._update_robot_position()
 
     @callback
     def _apply_p2p_map(self, changed: set[str]) -> None:
@@ -544,6 +565,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                         if not brief_dock_visit:
                             self._robot_trail.clear()
                             self._robot_pixel = None
+                            self._robot_pose = None
                             _LOGGER.debug("New cleaning session — trail cleared for %s", self.device_name)
                         self._dock_arrival_time = None
                     # Capture dock position when robot docks or enters idle/sleep in dock
@@ -670,6 +692,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if len(hex_data) < 200:
             pose = try_decode_as_dynamic_data(hex_data)
             if pose is not None:
+                self._robot_pose = pose
                 robot_px = self._pose_to_pixel(pose[0], pose[1])
                 if robot_px is not None:
                     # Only accumulate trail during active cleaning — poses that arrive
@@ -687,14 +710,14 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                                 self._robot_trail.append(robot_px)
                     if robot_px != self._robot_pixel:
                         self._robot_pixel = robot_px
-                        self._update_current_room()
                         now = time.monotonic()
                         if now - self._last_robot_render >= 2.0 and self._map_data is not None:
                             self._last_robot_render = now
                             self._rerender_map()
                 else:
                     self._robot_pixel = None
-                    self._update_current_room()
+                # Every pose: a turn on the spot leaves the pixel unchanged.
+                self._update_robot_position()
             return
 
         # Large channels: try as map data.
@@ -833,19 +856,48 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return None, None
         return rid, md.room_names.get(rid)
 
-    def current_room(self) -> tuple[int | None, str | None]:
-        """Resolve the physical room from the live map pose, not DPS coordinates."""
-        md = self._map_data
-        pixel = self._robot_pixel
-        if pixel is None and self.p2p is not None and self.p2p.state.pose is not None and md is not None:
+    def _resting_dock_pixel(self) -> tuple[int, int] | None:
+        """The dock pixel while the robot rests there (MQTT pose stream).
+
+        The map camera draws the robot here rather than at its last pose.
+        """
+        if self.data.activity in ("docked", "idle"):
+            return self._dock_pixel
+        return None
+
+    def _p2p_at_dock(self) -> bool:
+        """Whether the P2P map draws the robot at the dock rather than its pose."""
+        return self.data.activity == "docked" or bool(self.data.charging)
+
+    def robot_pose(self) -> tuple[int, int, int | None] | None:
+        """The robot's ``(x_cm, y_cm, theta)`` where the map camera draws it.
+
+        World frame of the map (centimetres, as ``MapData.origin_x/origin_y``);
+        ``theta`` is rad * 100, None at the dock, which has no known heading.
+        """
+        if self.p2p is not None:
             # Local-Tuya robots have no MQTT pose stream; use the P2P pose.
-            gx, gy = world_to_grid(md, self.p2p.state.pose.x, self.p2p.state.pose.y)
-            pixel = (math.floor(gx), math.floor(gy))
-        if md is None or pixel is None or md.width <= 0 or md.height <= 0:
+            state = self.p2p.state
+            if self._p2p_at_dock() and state.dock is not None:
+                return state.dock.x, state.dock.y, None
+            if state.pose is not None:
+                return state.pose.x, state.pose.y, state.pose.theta
+            return None
+        md, dock = self._map_data, self._resting_dock_pixel()
+        if md is not None and dock is not None:
+            res = md.resolution or 5
+            return md.origin_x + dock[0] * res, md.origin_y + dock[1] * res, None
+        return self._robot_pose
+
+    def room_at_position(self, x_cm: int, y_cm: int) -> tuple[int | None, str | None]:
+        """Resolve the physical room under a world-cm point from the room mask."""
+        md = self._map_data
+        if md is None or md.width <= 0 or md.height <= 0:
+            return None, None
+        pixel = self._pose_to_pixel(x_cm, y_cm)
+        if pixel is None:
             return None, None
         px, py = pixel
-        if not (0 <= px < md.width and 0 <= py < md.height):
-            return None, None
         nx = px / md.width
         ny = (md.height - 1 - py) / md.height
         room_id, room_name = self.room_id_at_normalized(nx, ny)
@@ -856,15 +908,68 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             )
         return room_id, room_name
 
+    def _live_robot_position(self) -> RobotPosition | None:
+        """The robot position from the latest pose, before throttling."""
+        pose = self.robot_pose()
+        if pose is None:
+            return None
+        x_cm, y_cm, theta = pose
+        room_id, room_name = self.room_at_position(x_cm, y_cm)
+        return RobotPosition(
+            room_id=room_id,
+            room_name=room_name,
+            x_cm=x_cm,
+            y_cm=y_cm,
+            heading_deg=None if theta is None else round(math.degrees(theta / 100)) % 360,
+            map_id=self.data.map_id or None,
+        )
+
     @callback
-    def _update_current_room(self) -> None:
-        """Notify only room subscribers when the resolved ID or name changes."""
-        room = self.current_room()
-        if room != self._current_room:
-            self._current_room = room
-            async_dispatcher_send(
-                self.hass, f"{DOMAIN}_{self.device_id}_current_room_updated"
+    def _update_robot_position(self) -> None:
+        """Publish the robot position to its sensor, without flooding the recorder.
+
+        A room or map change is published at once; a move of
+        _POSITION_MIN_MOVE_CM or a turn of _POSITION_MIN_TURN_DEG at most every
+        _POSITION_MIN_INTERVAL seconds, with a timer so the last pose is not lost
+        when the robot stops. Only the position sensor is notified, not every
+        coordinator entity.
+        """
+        position = self._live_robot_position()
+        published = self.robot_position
+        if position == published:
+            return
+        if (
+            position is None
+            or published is None
+            or (position.room_id, position.room_name, position.map_id)
+            != (published.room_id, published.room_name, published.map_id)
+        ):
+            self._publish_robot_position(position)
+            return
+        if not _moved_or_turned(published, position):
+            return
+        wait = _POSITION_MIN_INTERVAL - (time.monotonic() - self._last_position_publish)
+        if wait <= 0:
+            self._publish_robot_position(position)
+        elif self._position_publish_cancel is None:
+            self._position_publish_cancel = async_call_later(
+                self.hass, wait, self._async_publish_throttled_position
             )
+
+    @callback
+    def _async_publish_throttled_position(self, _now: Any) -> None:
+        self._position_publish_cancel = None
+        self._update_robot_position()
+
+    def _publish_robot_position(self, position: RobotPosition | None) -> None:
+        if self._position_publish_cancel:
+            self._position_publish_cancel()
+            self._position_publish_cancel = None
+        self.robot_position = position
+        self._last_position_publish = time.monotonic()
+        async_dispatcher_send(
+            self.hass, f"{DOMAIN}_{self.device_id}_robot_position_updated"
+        )
 
     def _get_robot_status(self) -> str | None:
         """Return a status badge string for the current dock/activity state."""
@@ -888,7 +993,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     def _rerender_map(self) -> None:
         """Schedule an async map re-render, cancelling any in-flight render."""
-        self._update_current_room()
+        self._update_robot_position()
         if self._map_data is None:
             return
         if self._render_task and not self._render_task.done():
@@ -905,7 +1010,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         robot_style = opts.get(CONF_ROBOT_STYLE, DEFAULT_ROBOT_STYLE)
         map_data = self._map_data
         robot_status = self._get_robot_status()
-        at_dock = self.data.activity == "docked" or bool(self.data.charging)
+        at_dock = self._p2p_at_dock()
 
         if self.p2p is not None and self.p2p.state.has_map:
             overlay = build_overlay(
@@ -919,11 +1024,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         else:
             # MQTT pose stream: pixel-space robot + trail; when docked show the
             # robot at the known dock pixel rather than its last pose.
-            robot_px = (
-                self._dock_pixel
-                if self.data.activity in ("docked", "idle") and self._dock_pixel is not None
-                else self._robot_pixel
-            )
+            robot_px = self._resting_dock_pixel() or self._robot_pixel
             overlay = MapOverlay(
                 robot=robot_px,
                 robot_status=robot_status,
@@ -1014,6 +1115,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if self._segment_update_cancel:
             self._segment_update_cancel()
             self._segment_update_cancel = None
+        if self._position_publish_cancel:
+            self._position_publish_cancel()
+            self._position_publish_cancel = None
         self._clear_error_notification()
 
     @callback
@@ -1203,6 +1307,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                     _LOGGER.debug("Loaded map data from storage for %s", self.device_name)
                 except Exception as exc:
                     _LOGGER.warning("Failed to restore map data for %s: %s", self.device_name, exc)
+        # A docked robot sends no pose: show it at the restored dock, as the map does.
+        self._update_robot_position()
 
     async def _async_save_map_image(self) -> None:
         """Persist the current map image, trail, and raw map data to storage (debounced)."""
