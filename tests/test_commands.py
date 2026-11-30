@@ -169,6 +169,17 @@ def test_other_models_keep_one_based_room_order(model, tuya_transport):
     assert [(room.id, room.order) for room in rooms] == [(6, 1), (0, 2), (2, 3)]
 
 
+@pytest.mark.parametrize(("clean_times", "expected"), [(None, 1), (2, 2), (0, 1)])
+def test_room_clean_clean_times(clean_times, expected):
+    """room_clean carries the GENERAL pass count (default one pass)."""
+    kwargs = {} if clean_times is None else {"clean_times": clean_times}
+    command = build_command("room_clean", room_ids=[4, 1], map_id=1, **kwargs)
+    rooms_clean = decode(ModeCtrlRequest, command[DPS_MAP["PLAY_PAUSE"]]).select_rooms_clean
+    assert rooms_clean.clean_times == expected
+    assert rooms_clean.mode == SelectRoomsClean.GENERAL
+    assert [room.id for room in rooms_clean.rooms] == [4, 1]
+
+
 # ── zone (select-zones) clean ────────────────────────────────────────
 
 

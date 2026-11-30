@@ -157,3 +157,45 @@ async def test_async_clean_segments_with_map_id(vacuum_entity, mock_coordinator)
     calls = mock_coordinator.async_send_command.call_args_list
     assert isinstance(calls[0][0][0], dict)  # room_custom call
     assert isinstance(calls[1][0][0], dict)  # room_clean call
+
+
+async def test_room_clean_customize_mode_keeps_app_room_settings(vacuum_entity, mock_coordinator):
+    """mode CUSTOMIZE starts the clean without overwriting the rooms' saved settings."""
+    await vacuum_entity.async_send_command(
+        "room_clean", {"room_ids": [2, 4], "map_id": 1, "mode": "CUSTOMIZE"}
+    )
+
+    # Turbo is the current suction, yet nothing is written to the rooms.
+    mock_coordinator.build_device_command.assert_called_once_with(
+        "room_clean", room_ids=[2, 4], map_id=1, mode="CUSTOMIZE"
+    )
+    assert mock_coordinator.async_send_command.call_count == 1
+
+
+async def test_room_clean_general_mode_sets_suction_and_passes(vacuum_entity, mock_coordinator):
+    """mode GENERAL sets the global suction, then cleans with the given passes."""
+    await vacuum_entity.async_send_command(
+        "room_clean",
+        {"room_ids": [4], "map_id": 1, "mode": "general", "fan_speed": "Max", "clean_times": 2},
+    )
+
+    assert [c.args for c in mock_coordinator.build_device_command.call_args_list] == [
+        ("set_fan_speed",),
+        ("room_clean",),
+    ]
+    assert mock_coordinator.build_device_command.call_args_list[0].kwargs == {"fan_speed": "Max"}
+    assert mock_coordinator.build_device_command.call_args_list[1].kwargs == {
+        "room_ids": [4], "map_id": 1, "clean_times": 2
+    }
+    assert mock_coordinator.async_send_command.call_count == 2
+
+
+async def test_room_clean_general_mode_without_suction(vacuum_entity, mock_coordinator):
+    """mode GENERAL without fan_speed leaves the suction alone."""
+    await vacuum_entity.async_send_command(
+        "room_clean", {"room_ids": [3], "map_id": 1, "mode": "GENERAL"}
+    )
+
+    mock_coordinator.build_device_command.assert_called_once_with(
+        "room_clean", room_ids=[3], map_id=1
+    )

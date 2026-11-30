@@ -340,11 +340,14 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         room_ids: list[int],
         map_id: int,
         mode: str = "GENERAL",
+        clean_times: int = 1,
     ) -> None:
         """Send a room-clean command."""
         command_kwargs: dict[str, Any] = {"room_ids": room_ids, "map_id": map_id}
         if mode != "GENERAL":
             command_kwargs["mode"] = mode
+        if clean_times != 1:
+            command_kwargs["clean_times"] = clean_times
 
         command = self.coordinator.build_device_command("room_clean", **command_kwargs)
         self.coordinator.set_active_cleaning_targets(room_ids=room_ids)
@@ -410,6 +413,28 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                 _LOGGER.warning("Skipping room with invalid id: %s", rid)
 
         if not room_ids:
+            return
+
+        # An explicit mode starts the clean without first writing per-room
+        # custom settings (set_room_custom), which would overwrite the
+        # settings the user saved per room in the Eufy app:
+        #  - CUSTOMIZE: clean with each room's saved settings from the app.
+        #  - GENERAL: clean every room with the global suction (fan_speed, set
+        #    first if given) and clean_times passes.
+        mode = str(params.get("mode") or "").upper()
+        if mode in ("CUSTOMIZE", "GENERAL"):
+            if mode == "GENERAL" and params.get("fan_speed"):
+                await self.coordinator.async_send_command(
+                    self.coordinator.build_device_command(
+                        "set_fan_speed", fan_speed=params["fan_speed"]
+                    )
+                )
+            await self._async_send_room_clean(
+                room_ids,
+                map_id,
+                mode=mode,
+                clean_times=int(params.get("clean_times") or 1),
+            )
             return
 
         merged_params = self._merge_room_clean_defaults(params)

@@ -313,6 +313,30 @@ data:
     fan_speed: "Turbo"
 ```
 
+Without `mode`, any non-default setting (given here, or the current suction / mode
+when none is given) is first written to the rooms as their custom settings, replacing
+what was set per room in the Eufy app. Pass `mode` to avoid that:
+
+- `mode: CUSTOMIZE` — clean with each room's own settings as saved in the Eufy app
+  (suction, passes, ...). Nothing is written to the rooms.
+- `mode: GENERAL` — clean every room the same way: optional `fan_speed` (sets the
+  global suction first) and `clean_times` (passes per room). Nothing is written to
+  the rooms.
+
+```yaml
+action: vacuum.send_command
+target:
+  entity_id: vacuum.eufy_omni_c28
+data:
+  command: room_clean
+  params:
+    map_id: 4
+    room_ids: [3, 4]
+    mode: GENERAL
+    fan_speed: "Max"
+    clean_times: 2
+```
+
 ### Multi-Room Custom Settings
 
 ```yaml

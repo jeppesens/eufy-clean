@@ -206,9 +206,18 @@ def build_scene_clean_command(scene_id: int) -> dict[str, str]:
 
 
 def build_room_clean_command(
-    room_ids: list[int], map_id: int = 3, mode: str = "GENERAL", *, model: str = ""
+    room_ids: list[int],
+    map_id: int = 3,
+    mode: str = "GENERAL",
+    *,
+    model: str = "",
+    clean_times: int = 1,
 ) -> dict[str, str]:
-    """Build a room clean; the S1 Pro uses zero-based room-order slots."""
+    """Build a room clean; the S1 Pro uses zero-based room-order slots.
+
+    ``clean_times`` is the number of passes per room for a GENERAL clean; in
+    CUSTOMIZE mode the device uses each room's own saved pass count instead.
+    """
     if mode == "CUSTOMIZE":
         proto_mode = SelectRoomsClean.CUSTOMIZE
     else:
@@ -220,7 +229,7 @@ def build_room_clean_command(
             for i, rid in enumerate(room_ids, start=0 if is_s1_pro(model) else 1)
         ],
         mode=proto_mode,
-        clean_times=1,
+        clean_times=max(1, int(clean_times)),
         map_id=map_id,
     )
     value = encode_message(
@@ -756,6 +765,7 @@ def build_command(
             kwargs.get("map_id", 3),
             kwargs.get("mode", "GENERAL"),
             model=kwargs.get("model", ""),
+            clean_times=int(kwargs.get("clean_times", 1)),
         )
     if cmd == "zone_clean":
         return build_zone_clean_command(
