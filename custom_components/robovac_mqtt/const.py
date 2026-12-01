@@ -317,6 +317,8 @@ DPS_UNSETTING_VIDEO_SWITCH_FIELD: Final = 104
 HEIGHT_DETECTION_MODES: Final[dict[int, str]] = {1: "Safe", 2: "Medium", 3: "Free"}
 DPS_UNSETTING_HEIGHT_DETECTION_FIELD: Final = 107
 
+# WorkStatus.State.CLEANING: also reported while the dock washes or dries the mop.
+WORK_STATE_CLEANING = 5
 # WorkStatus.State.REMOTE_CTRL: the robot is being driven by hand.
 WORK_STATE_REMOTE_CTRL = 6
 
@@ -818,6 +820,13 @@ DOCK_ACTIVITY_STATES = (
     "Making disinfectant",
     "Cutting hair",
 )
+
+# Docked task statuses that are still part of a job. Drying reads Completed,
+# so it is caught through the work state and DOCK_ACTIVITY_STATES instead.
+JOB_TASK_STATUSES = ("Washing Mop", "Emptying Dust", "Charging (Resume)", "Paused")
+# The robot reports a sub-second CHARGING between returning and washing, and
+# between washing and drying, so a job only ends after this many seconds.
+JOB_OFF_DELAY = 10
 
 
 # Modes that imply APP trigger source
