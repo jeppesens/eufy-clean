@@ -73,7 +73,9 @@ START_TIMEOUT = 150.0
 # (a docked robot charges within a minute or two).
 CHARGE_PROOF = 600.0
 FULL_ENOUGH = 98
-# Further than this from the dock (live map pose, cm) = not docked.
+# Further than this from the dock (live map pose, cm) = not docked. Closer is NOT proof
+# of docked: a failed dock stops 20-60 cm in front, so a near-dock robot that does not
+# charge within CHARGE_PROOF still shows as idle.
 AWAY_FROM_DOCK_CM = 80.0
 # How long an intent from a command is trusted before evidence takes over. A
 # pause or stop holds until the robot ticks again (a resume), up to half a day.
@@ -262,11 +264,13 @@ class LocalOnlyTracker:
             return "returning" if intent == "returning" else "idle"
         if charging:
             return "docked"
+        if falling or uncharged:
+            # Draining, or not charging: off the dock. This beats a pose near the dock,
+            # because a failed dock stops just short of it (seen 20-60 cm in front, well
+            # inside AWAY_FROM_DOCK_CM), so only charging proves the robot is on it.
+            return "returning" if intent == "returning" else "idle"
         if away is False and intent != "returning":
             return "docked"
-        if falling or uncharged:
-            # draining, or not charging: off the dock even with no pose to say so
-            return "returning" if intent == "returning" else "idle"
         if stopped_for >= DOCK_AFTER_STOP:
             return "docked"
         if intent == "returning":

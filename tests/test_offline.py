@@ -171,7 +171,31 @@ def test_pose_off_the_dock_means_idle_not_docked():
     t = _tracker()
     t.record({"6": 1, "163": 70}, now=400)
     assert t.infer("docked", now=2000, away=True) == "idle"
-    assert t.infer("idle", now=2000, away=False) == "docked"
+    assert t.infer("idle", now=500, away=False) == "docked"
+
+
+def test_near_the_dock_without_charging_is_idle():
+    """A failed dock stops just short of the dock (20-60 cm, inside AWAY_FROM_DOCK_CM).
+
+    Seen 1 Dec 2026: ticks stopped at 80 %, the pose was 26 cm from the dock and the
+    battery never rose, yet it showed as docked. Near the dock is a guess until the
+    battery rises; after CHARGE_PROOF without a rise it is idle, so automations act.
+    """
+    t = _tracker()
+    t.record({"6": 30, "8": 81}, now=400)
+    t.record({"6": 31, "8": 80}, now=460)
+    assert t.infer("cleaning", now=470, away=False) == "cleaning"
+    assert t.infer("cleaning", now=460 + 200, away=False) == "docked"  # a guess for now
+    assert t.infer("docked", now=460 + CHARGE_PROOF + 1, away=False) == "idle"
+    t.record({"8": 81}, now=460 + CHARGE_PROOF + 60)  # it charges: really docked
+    assert t.infer("idle", now=460 + CHARGE_PROOF + 61, away=False) == "docked"
+
+
+def test_near_the_dock_full_battery_stays_docked():
+    """A full robot never shows a rise, so near the dock at full still counts as docked."""
+    t = _tracker()
+    t.record({"6": 1, "8": 100}, now=400)
+    assert t.infer("docked", now=400 + CHARGE_PROOF * 3, away=False) == "docked"
 
 
 def test_pose_off_the_dock_while_returning_stays_returning():
