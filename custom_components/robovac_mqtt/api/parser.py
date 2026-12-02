@@ -1163,6 +1163,25 @@ def _parse_accessories(current_state: AccessoryState, value: Any) -> AccessorySt
         return current_state
 
 
+# CleanTimes field -> VacuumState field (DPS 154 field 2 on the S1 Pro)
+_CLEAN_TIMES_FIELDS = (
+    ("auto_clean", "clean_times"),
+    ("select_rooms", "clean_times_select_rooms"),
+    ("spot_clean", "clean_times_spot"),
+)
+
+
+def _extract_clean_times(
+    state: VacuumState, clean_times: Any, changes: dict[str, Any]
+) -> None:
+    """Extract the passes the robot stores; 0 means the field was not sent."""
+    for proto_field, state_field in _CLEAN_TIMES_FIELDS:
+        if passes := getattr(clean_times, proto_field):
+            changes[state_field] = passes
+    if "clean_times" in changes:
+        track_received_field(state, changes, "clean_times")
+
+
 def _process_cleaning_parameters(
     state: VacuumState, value: Any, changes: dict[str, Any]
 ) -> None:
@@ -1171,6 +1190,8 @@ def _process_cleaning_parameters(
     clean_param = None
     try:
         response = decode(CleanParamResponse, value, has_length=True)
+        if response and response.HasField("clean_times"):
+            _extract_clean_times(state, response.clean_times, changes)
         if response and response.HasField("clean_param"):
             clean_param = response.clean_param
         elif response and response.HasField("running_clean_param"):
@@ -1276,6 +1297,7 @@ def _process_cleaning_parameters(
             "cleaning_intensity",
             "carpet_strategy",
             "smart_mode",
+            "clean_times",
         }
         field_count = sum(1 for k in changes if k in tracked_fields)
         _LOGGER.debug(

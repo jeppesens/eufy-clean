@@ -13,6 +13,7 @@ from custom_components.robovac_mqtt.models import VacuumState
 from custom_components.robovac_mqtt.select import (
     CleaningIntensitySelectEntity,
     CleaningModeSelectEntity,
+    CleaningTimesSelectEntity,
     DockSelectEntity,
     HeightDetectionSelectEntity,
     MapSelectEntity,
@@ -229,6 +230,28 @@ async def test_cleaning_intensity_select_entity(mock_coordinator):
     mock_coordinator.async_send_command.assert_called_with({"cmd": "val"})
 
 
+@pytest.mark.asyncio
+async def test_cleaning_times_select_entity(mock_coordinator):
+    """CleaningTimesSelectEntity shows the stored passes and sends the others back."""
+    mock_coordinator.data.clean_times = 2
+    mock_coordinator.data.clean_times_select_rooms = 2
+    mock_coordinator.data.clean_times_spot = 1
+
+    entity = CleaningTimesSelectEntity(mock_coordinator)
+    entity.hass = MagicMock()
+    entity.async_write_ha_state = MagicMock()
+
+    assert entity.options == ["1", "2"]
+    assert entity.current_option == "2"
+
+    await entity.async_select_option("1")
+
+    mock_coordinator.build_device_command.assert_called_with(
+        "set_clean_times", clean_times=1, select_rooms=2, spot_clean=1
+    )
+    mock_coordinator.async_send_command.assert_called_with({"cmd": "val"})
+
+
 def test_mop_intensity_select_entity_entity_category(mock_coordinator):
     """Test MopIntensitySelectEntity has CONFIG entity category."""
     entity = MopIntensitySelectEntity(mock_coordinator)
@@ -361,6 +384,35 @@ def test_suction_level_available_with_fan_speed(mock_coordinator):
 
     entity = SuctionLevelSelectEntity(mock_coordinator)
     assert entity.available is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tuya_transport", [False, True])
+async def test_cleaning_times_select_only_on_tuya_transport(tuya_transport):
+    """Only Tuya-transport robots (S1 Pro) get the stored-passes select."""
+    coordinator = MagicMock(spec=EufyCleanCoordinator)
+    coordinator.device_id = "dev"
+    coordinator.device_name = "Vac"
+    coordinator.device_model = "T2080A"
+    coordinator.api_type = "novel"
+    coordinator.connection_type = "local"
+    coordinator.tuya_transport = tuya_transport
+    coordinator.receives_map = False
+    coordinator.room_name_overrides = {}
+    coordinator.data = VacuumState()
+    coordinator.last_update_success = True
+
+    hass = MagicMock()
+    config_entry = MagicMock()
+    config_entry.entry_id = "entry"
+    hass.data = {"robovac_mqtt": {"entry": {"coordinators": [coordinator]}}}
+
+    added_entities: list = []
+    with patch("custom_components.robovac_mqtt.select.prune_orphan_entities"):
+        await async_setup_entry(hass, config_entry, added_entities.extend)
+
+    classes = {type(e).__name__ for e in added_entities}
+    assert ("CleaningTimesSelectEntity" in classes) is tuya_transport
 
 
 @pytest.mark.asyncio

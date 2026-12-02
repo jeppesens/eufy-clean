@@ -218,6 +218,9 @@ list and camera over a P2P channel. Details are in `docs/P2P_MAP_CHANNEL.md`.
   `video_stream.py` runs on-demand camera sessions (ffmpeg JPEG pipeline).
 - DPS numbers do not guarantee the same wire type across transports. Tuya
   protobuf robots use a suction enum string and a separate BoostIQ boolean.
+- On the S1 Pro, field 2 of DPS 154 is `CleanTimes` (the stored passes), as in
+  `CleanParamResponse`, not `area_clean_param`: CleanParam writes send field 1
+  only, and `set_clean_times` writes field 2.
 - S1 Pro manual direction uses the V2 normal envelope; other models keep their
   format. Enter manual mode explicitly; drive calls are bounded, finite,
   mutually exclusive and always end with a brake.

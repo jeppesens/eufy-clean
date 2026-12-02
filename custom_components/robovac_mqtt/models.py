@@ -105,6 +105,10 @@ class VacuumState:
     carpet_strategy: str = "Auto Raise"  # Clean carpet strategy from DPS 154
     corner_cleaning: str = "Normal"  # Mop corner cleaning from DPS 154
     smart_mode: bool = False  # Smart mode switch from DPS 154
+    # Passes the robot stores in DPS 154 CleanTimes (S1 Pro): whole house, rooms, spot
+    clean_times: int = 1
+    clean_times_select_rooms: int = 1
+    clean_times_spot: int = 1
 
     # Voice language (DPS 162 LanguageResponse, novel-protocol)
     voice_set_id: int = 1201  # current voice pack set_id (default = English Female)
