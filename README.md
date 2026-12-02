@@ -72,6 +72,7 @@ Select entities exposed per device (hidden until supported DPS fields are receiv
 | Water Level | Low, Medium, High |
 | Mop Intensity | Quiet, Automatic, Max *(Matter-compatible alias for Water Level)* |
 | Cleaning Intensity | Normal, Narrow, Quick |
+| Cleaning Times | 1, 2 *(S1 Pro over Tuya: whole-house passes the robot stores, also set in the Eufy app)* |
 | Voice Language | 17 languages: English, German, French, Spanish, Japanese, and more |
 
 ### Dock Tasks
@@ -292,6 +293,15 @@ Use `start_auto` with `clean_times: 2` to request two whole-house cleaning passe
 Omit `clean_times` or set it to `1` for a single pass.
 Other values are clamped to 1 or 2, with a warning in the log.
 This option applies to novel-protocol devices; scalar and legacy (Tuya Cloud plain-value) devices ignore `clean_times`.
+
+The S1 Pro ignores the `clean_times` of `start_auto`: it keeps its passes as a stored setting, like the Eufy app's x1 / x2.
+On Tuya-transport robots, use the **Cleaning Times** select, or `set_clean_times`:
+
+```yaml
+action: vacuum.send_command
+target: { entity_id: vacuum.eufy_clean }
+data: { command: set_clean_times, params: { clean_times: 2 } }
+```
 
 ```yaml
 action: vacuum.send_command

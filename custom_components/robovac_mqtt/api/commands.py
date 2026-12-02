@@ -28,7 +28,13 @@ from ..const import (
     VOICE_CATALOG,
     is_s1_pro,
 )
-from ..proto.cloud.clean_param_pb2 import CleanParam, CleanParamRequest, Fan
+from ..proto.cloud.clean_param_pb2 import (
+    CleanParam,
+    CleanParamRequest,
+    CleanParamResponse,
+    CleanTimes,
+    Fan,
+)
 from ..proto.cloud.common_pb2 import Point, Quadrangle
 from ..proto.cloud.consumable_pb2 import ConsumableRequest
 from ..proto.cloud.control_pb2 import (
@@ -52,16 +58,65 @@ def _normalize_clean_mode(clean_mode: str) -> str:
     return clean_mode.strip().lower().replace("_", " ")
 
 
-def build_set_cleaning_mode_command(clean_mode: str) -> dict[str, str]:
+def _encode_clean_param(param: CleanParam, area: bool) -> dict[str, str]:
+    """Encode a CleanParam write on DPS 154.
+
+    With *area*, the same parameters also go to area_clean_param (field 2) so
+    room and zone cleans use them. Tuya-transport robots (S1 Pro) use field 2
+    for CleanTimes, their stored passes, so they get field 1 only: a CleanParam
+    there erases the passes.
+    """
+    req = (
+        CleanParamRequest(clean_param=param, area_clean_param=param)
+        if area
+        else CleanParamRequest(clean_param=param)
+    )
+    return {DPS_MAP["CLEANING_PARAMETERS"]: encode_message(req)}
+
+
+def build_set_cleaning_mode_command(
+    clean_mode: str, area: bool = True
+) -> dict[str, str]:
     """Build command to set cleaning mode for both auto and room/area cleans."""
     clean_type_val = CLEAN_TYPE_MAP.get(_normalize_clean_mode(clean_mode))
     if clean_type_val is None:
         _LOGGER.warning("Invalid clean_mode '%s' ignored", clean_mode)
         return {}
 
-    param = CleanParam(clean_type={"value": clean_type_val})
-    req = CleanParamRequest(clean_param=param, area_clean_param=param)
-    value = encode_message(req)
+    return _encode_clean_param(CleanParam(clean_type={"value": clean_type_val}), area)
+
+
+def _clamp_clean_times(clean_times: int, command: str) -> int:
+    """Clamp a pass count to the app's x1/x2, with a warning when out of range."""
+    passes = min(max(clean_times, AUTO_CLEAN_TIMES_MIN), AUTO_CLEAN_TIMES_MAX)
+    if passes != clean_times:
+        _LOGGER.warning(
+            "%s: clean_times %d out of range %d-%d, using %d",
+            command,
+            clean_times,
+            AUTO_CLEAN_TIMES_MIN,
+            AUTO_CLEAN_TIMES_MAX,
+            passes,
+        )
+    return passes
+
+
+def build_set_clean_times_command(
+    clean_times: int, select_rooms: int = 1, spot_clean: int = 1
+) -> dict[str, str]:
+    """Build command to set the whole-house passes the robot stores (x1/x2).
+
+    The S1 Pro keeps its passes in CleanTimes, field 2 of DPS 154 (the
+    CleanParamResponse layout; the app writes {1: CleanParam, 2: CleanTimes})
+    and ignores AutoClean.clean_times of start_auto. The room and spot pass
+    counts share the message, so callers send their current values back.
+    """
+    times = CleanTimes(
+        auto_clean=_clamp_clean_times(clean_times, "set_clean_times"),
+        select_rooms=select_rooms,
+        spot_clean=spot_clean,
+    )
+    value = encode_message(CleanParamResponse(clean_times=times))
     return {DPS_MAP["CLEANING_PARAMETERS"]: value}
 
 
@@ -72,15 +127,7 @@ def _build_mode_ctrl(method: int, clean_times: int = 1) -> dict[str, str]:
     # Special handling for methods that require a parameter in the "oneof Param"
     if method == EUFY_CLEAN_CONTROL.START_AUTO_CLEAN:
         # AutoClean message: configurable clean_times, force_mapping=False
-        passes = min(max(clean_times, AUTO_CLEAN_TIMES_MIN), AUTO_CLEAN_TIMES_MAX)
-        if passes != clean_times:
-            _LOGGER.warning(
-                "start_auto: clean_times %d out of range %d-%d, using %d",
-                clean_times,
-                AUTO_CLEAN_TIMES_MIN,
-                AUTO_CLEAN_TIMES_MAX,
-                passes,
-            )
+        passes = _clamp_clean_times(clean_times, "start_auto")
         data["auto_clean"] = {"clean_times": passes, "force_mapping": False}
     elif method == EUFY_CLEAN_CONTROL.START_SPOT_CLEAN:
         # SpotClean message: clean_times=1
@@ -168,29 +215,27 @@ def build_set_clean_speed_command(clean_speed: str) -> dict[str, int]:
     return {}
 
 
-def build_set_water_level_command(water_level: str) -> dict[str, str]:
+def build_set_water_level_command(
+    water_level: str, area: bool = True
+) -> dict[str, str]:
     """Build command to set mop water level for both auto and room/area cleans."""
     level_val = MOP_LEVEL_MAP.get(water_level.lower())
     if level_val is None:
         _LOGGER.warning("Invalid water_level '%s' ignored", water_level)
         return {}
-    param = CleanParam(mop_mode={"level": level_val})
-    req = CleanParamRequest(clean_param=param, area_clean_param=param)
-    value = encode_message(req)
-    return {DPS_MAP["CLEANING_PARAMETERS"]: value}
+    return _encode_clean_param(CleanParam(mop_mode={"level": level_val}), area)
 
 
-def build_set_cleaning_intensity_command(cleaning_intensity: str) -> dict[str, str]:
+def build_set_cleaning_intensity_command(
+    cleaning_intensity: str, area: bool = True
+) -> dict[str, str]:
     """Build command to set cleaning intensity for both auto and room/area cleans."""
     extent_val = CLEAN_EXTENT_MAP.get(cleaning_intensity.lower())
     if extent_val is None:
         _LOGGER.warning("Invalid cleaning_intensity '%s' ignored", cleaning_intensity)
         return {}
 
-    param = CleanParam(clean_extent={"value": extent_val})
-    req = CleanParamRequest(clean_param=param, area_clean_param=param)
-    value = encode_message(req)
-    return {DPS_MAP["CLEANING_PARAMETERS"]: value}
+    return _encode_clean_param(CleanParam(clean_extent={"value": extent_val}), area)
 
 
 def build_scene_clean_command(scene_id: int) -> dict[str, str]:
@@ -725,10 +770,18 @@ def build_command(
 
     # Complex
     if cmd == "set_cleaning_mode":
-        return build_set_cleaning_mode_command(kwargs.get("clean_mode", ""))
+        return build_set_cleaning_mode_command(
+            kwargs.get("clean_mode", ""), area=not tuya_transport
+        )
     if cmd == "set_cleaning_intensity":
         return build_set_cleaning_intensity_command(
-            kwargs.get("cleaning_intensity", "")
+            kwargs.get("cleaning_intensity", ""), area=not tuya_transport
+        )
+    if cmd == "set_clean_times":
+        return build_set_clean_times_command(
+            int(kwargs.get("clean_times", 1)),
+            int(kwargs.get("select_rooms", 1)),
+            int(kwargs.get("spot_clean", 1)),
         )
     if cmd == "set_fan_speed":
         return build_set_clean_speed_command(kwargs.get("fan_speed", ""))
@@ -747,7 +800,9 @@ def build_command(
     if cmd == "remote_move":
         return build_remote_move_command(kwargs.get("direction", ""), v2=is_s1_pro(kwargs.get("model")))
     if cmd == "set_water_level":
-        return build_set_water_level_command(kwargs.get("water_level", ""))
+        return build_set_water_level_command(
+            kwargs.get("water_level", ""), area=not tuya_transport
+        )
     if cmd == "scene_clean":
         return build_scene_clean_command(int(kwargs.get("scene_id", 0)))
     if cmd == "room_clean":

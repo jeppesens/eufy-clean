@@ -31,6 +31,10 @@ from custom_components.robovac_mqtt.const import (
     EUFY_CLEAN_CONTROL,
     SCALAR_DPS,
 )
+from custom_components.robovac_mqtt.proto.cloud.clean_param_pb2 import (
+    CleanParamRequest,
+    CleanParamResponse,
+)
 from custom_components.robovac_mqtt.proto.cloud.control_pb2 import (
     ModeCtrlRequest,
     RemoteCtrl,
@@ -126,6 +130,47 @@ def test_start_auto_clean_times_clamped(clean_times, expected, caplog):
     decoded = decode(ModeCtrlRequest, result[DPS_MAP["PLAY_PAUSE"]])
     assert decoded.auto_clean.clean_times == expected
     assert f"clean_times {clean_times} out of range" in caplog.text
+
+
+def test_set_clean_times_writes_clean_times_field():
+    """Passes go to DPS 154 field 2 (CleanTimes), the layout the S1 Pro app writes."""
+    result = build_command("set_clean_times", clean_times="2", select_rooms=1)
+    value = result[DPS_MAP["CLEANING_PARAMETERS"]]
+    assert value == "CBIGCAIQASAB"  # {2: {1: 2, 2: 1, 4: 1}}
+    decoded = decode(CleanParamResponse, value)
+    assert not decoded.HasField("clean_param")
+    assert decoded.clean_times.auto_clean == 2
+    assert decoded.clean_times.select_rooms == 1
+    assert decoded.clean_times.spot_clean == 1
+
+
+@pytest.mark.parametrize(("clean_times", "expected"), [(0, 1), (5, 2)])
+def test_set_clean_times_clamped(clean_times, expected, caplog):
+    """Out-of-range pass counts are clamped to the app's x1/x2 with a warning."""
+    with caplog.at_level(logging.WARNING):
+        result = build_command("set_clean_times", clean_times=clean_times)
+    decoded = decode(CleanParamResponse, result[DPS_MAP["CLEANING_PARAMETERS"]])
+    assert decoded.clean_times.auto_clean == expected
+    assert f"set_clean_times: clean_times {clean_times} out of range" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("command", "kwargs"),
+    [
+        ("set_cleaning_mode", {"clean_mode": "vacuum_mop"}),
+        ("set_water_level", {"water_level": "high"}),
+        ("set_cleaning_intensity", {"cleaning_intensity": "normal"}),
+    ],
+)
+@pytest.mark.parametrize("tuya_transport", [False, True])
+def test_clean_param_writes_skip_field_2_on_tuya_transport(
+    command, kwargs, tuya_transport
+):
+    """Field 2 of the S1 Pro's DPS 154 holds its passes, so Tuya writes leave it out."""
+    result = build_command(command, tuya_transport=tuya_transport, **kwargs)
+    decoded = decode(CleanParamRequest, result[DPS_MAP["CLEANING_PARAMETERS"]])
+    assert decoded.HasField("clean_param")
+    assert decoded.HasField("area_clean_param") is not tuya_transport
 
 
 def test_set_child_lock_command():

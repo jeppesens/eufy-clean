@@ -14,6 +14,12 @@ from custom_components.robovac_mqtt.api.parser import (
 from custom_components.robovac_mqtt.const import DPS_MAP, WORK_MODE_NAMES
 from custom_components.robovac_mqtt.models import VacuumState
 from custom_components.robovac_mqtt.proto.cloud.app_device_info_pb2 import DeviceInfo
+from custom_components.robovac_mqtt.proto.cloud.clean_param_pb2 import (
+    CleanParam,
+    CleanParamRequest,
+    CleanParamResponse,
+    CleanTimes,
+)
 from custom_components.robovac_mqtt.proto.cloud.clean_statistics_pb2 import (
     CleanStatistics,
 )
@@ -376,6 +382,39 @@ def test_process_cleaning_params_all_fields(mock_decode):
     assert changes["cleaning_intensity"] == "Normal"
     assert changes["carpet_strategy"] == "Ignore"
     assert changes["smart_mode"] is False
+
+
+def test_process_cleaning_params_clean_times():
+    """DPS 154 CleanTimes (S1 Pro) gives the stored whole-house, room and spot passes."""
+    value = encode_message(
+        CleanParamResponse(
+            clean_param=CleanParam(clean_type={"value": 2}),
+            clean_times=CleanTimes(auto_clean=2, select_rooms=1, spot_clean=1),
+        )
+    )
+
+    state = VacuumState()
+    changes: dict = {}
+    _process_cleaning_parameters(state, value, changes)
+
+    assert changes["clean_times"] == 2
+    assert changes["clean_times_select_rooms"] == 1
+    assert changes["clean_times_spot"] == 1
+    assert "clean_times" in changes["received_fields"]
+    assert changes["cleaning_mode"] == "Vacuum and mop"
+
+
+def test_process_cleaning_params_area_clean_param_is_not_clean_times():
+    """A CleanParamRequest with area_clean_param in field 2 yields no pass count."""
+    param = CleanParam(clean_type={"value": 1}, mop_mode={"level": 2})
+    value = encode_message(CleanParamRequest(clean_param=param, area_clean_param=param))
+
+    state = VacuumState()
+    changes: dict = {}
+    _process_cleaning_parameters(state, value, changes)
+
+    assert "clean_times" not in changes
+    assert changes["cleaning_mode"] == "Mop"
 
 
 @patch("custom_components.robovac_mqtt.api.parser.decode")

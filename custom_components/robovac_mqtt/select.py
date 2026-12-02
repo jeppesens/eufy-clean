@@ -16,6 +16,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from ._orphan_cleanup import prune_orphan_entities
 from .const import (
+    AUTO_CLEAN_TIMES_MAX,
+    AUTO_CLEAN_TIMES_MIN,
     DOMAIN,
     DRY_DURATION_MAP,
     EUFY_CLEAN_CLEANING_INTENSITIES,
@@ -145,6 +147,10 @@ async def async_setup_entry(
         if coordinator.connection_type == "mqtt":
             candidates.append(SceneSelectEntity(coordinator))
             candidates.append(MapSelectEntity(coordinator))
+        # The S1 Pro stores its whole-house passes in DPS 154 (CleanTimes);
+        # only verified over Tuya.
+        if coordinator.tuya_transport:
+            candidates.append(CleaningTimesSelectEntity(coordinator))
         # The room list comes with the map, or from a manual {room_id: name}
         # override supplied through the options flow.
         if coordinator.receives_map or coordinator.room_name_overrides:
@@ -572,6 +578,10 @@ class _StateBackedSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEn
         """Map a select option to the coordinator state value."""
         return option
 
+    def _command_kwargs(self, state_value: Any) -> dict[str, Any]:
+        """Keyword arguments of the device command that sets *state_value*."""
+        return {self._command_arg_name: state_value}
+
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
         if option not in self.options:
@@ -581,7 +591,7 @@ class _StateBackedSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEn
         state_value = self._option_to_state(option)
         await self.coordinator.async_send_command(
             self.coordinator.build_device_command(
-                self._command_name, **{self._command_arg_name: state_value}
+                self._command_name, **self._command_kwargs(state_value)
             )
         )
         _optimistically_update_state(
@@ -754,6 +764,49 @@ class CleaningIntensitySelectEntity(_StateBackedSelectEntity):
     def __init__(self, coordinator: EufyCleanCoordinator) -> None:
         """Initialize cleaning intensity select."""
         super().__init__(coordinator, "cleaning_intensity")
+
+
+class CleaningTimesSelectEntity(_StateBackedSelectEntity):
+    """Whole-house passes (x1/x2) the robot stores, on Tuya-transport robots.
+
+    The S1 Pro ignores AutoClean.clean_times of start_auto: its passes are a
+    stored setting (CleanTimes in DPS 154) that the Eufy app changes too.
+    """
+
+    supported_api_types = (API_TYPE_NOVEL,)
+
+    _attr_has_entity_name = True
+    _attr_name = "Cleaning Times"
+    _attr_icon = "mdi:repeat"
+    _attr_options = [
+        str(passes) for passes in range(AUTO_CLEAN_TIMES_MIN, AUTO_CLEAN_TIMES_MAX + 1)
+    ]
+    _command_name = "set_clean_times"
+    _command_arg_name = "clean_times"
+    _state_field = "clean_times"
+    _available_field = "clean_times"
+    _log_label = "Cleaning times"
+
+    def __init__(self, coordinator: EufyCleanCoordinator) -> None:
+        """Initialize cleaning times select."""
+        super().__init__(coordinator, "clean_times")
+
+    def _state_to_option(self, value: Any) -> str | None:
+        """Map the stored pass count to its option."""
+        return str(value)
+
+    def _option_to_state(self, option: str) -> Any:
+        """Map an option to the pass count."""
+        return int(option)
+
+    def _command_kwargs(self, state_value: Any) -> dict[str, Any]:
+        """Send the room and spot passes back unchanged with the new count."""
+        data = self.coordinator.data
+        return {
+            "clean_times": state_value,
+            "select_rooms": data.clean_times_select_rooms,
+            "spot_clean": data.clean_times_spot,
+        }
 
 
 class HeightDetectionSelectEntity(_StateBackedSelectEntity):
