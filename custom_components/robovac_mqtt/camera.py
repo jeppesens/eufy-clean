@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -107,7 +108,7 @@ class EufyMapCamera(CoordinatorEntity[EufyCleanCoordinator], Camera):
     _attr_content_type = "image/png"
     # The pose changes every ~2 s while cleaning; recording the whole payload each
     # time would write a new attributes row per state change.
-    _unrecorded_attributes = frozenset({"robot"})
+    _unrecorded_attributes = frozenset({"robot", "vacuum_position"})
 
     def __init__(self, coordinator: EufyCleanCoordinator) -> None:
         CoordinatorEntity.__init__(self, coordinator)
@@ -136,10 +137,13 @@ class EufyMapCamera(CoordinatorEntity[EufyCleanCoordinator], Camera):
                 if o.points
             ]
         else:
+            # Same keys as Xiaomi Cloud Map Extractor, which map cards already read.
             if (pose := self.coordinator.stream_pose()) is not None:
-                attrs["robot"] = {"x": pose[0], "y": pose[1], "theta": pose[2]}
+                attrs["vacuum_position"] = {
+                    "x": pose[0], "y": pose[1], "a": round(math.degrees(pose[2] / 100), 1)
+                }
             if (dock := self.coordinator.stream_dock()) is not None:
-                attrs["dock"] = {"x": dock[0], "y": dock[1]}
+                attrs["charger"] = {"x": dock[0], "y": dock[1]}
         return attrs
 
     async def async_camera_image(

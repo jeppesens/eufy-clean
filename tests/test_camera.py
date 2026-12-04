@@ -53,7 +53,7 @@ async def test_map_camera_only_created_where_a_map_arrives(
 
 
 def test_map_camera_exposes_the_mqtt_stream_pose():
-    """Robots without the P2P feed report the MQTT pose and dock in the same format."""
+    """Robots without the P2P feed report the MQTT pose in the keys map cards already read."""
     coordinator = MagicMock(spec=EufyCleanCoordinator)
     coordinator.device_id = "dev"
     coordinator.p2p = None
@@ -62,11 +62,11 @@ def test_map_camera_exposes_the_mqtt_stream_pose():
     coordinator.stream_pose.return_value = (3, -4, 157)
     coordinator.stream_dock.return_value = (1, -29)
     attrs = EufyMapCamera(coordinator).extra_state_attributes
-    assert attrs["robot"] == {"x": 3, "y": -4, "theta": 157}
-    assert attrs["dock"] == {"x": 1, "y": -29}
+    assert attrs["vacuum_position"] == {"x": 3, "y": -4, "a": 90.0}
+    assert attrs["charger"] == {"x": 1, "y": -29}
 
     coordinator.stream_pose.return_value = None
     coordinator.stream_dock.return_value = None
     attrs = EufyMapCamera(coordinator).extra_state_attributes
-    assert "robot" not in attrs
-    assert "dock" not in attrs
+    assert "vacuum_position" not in attrs
+    assert "charger" not in attrs
