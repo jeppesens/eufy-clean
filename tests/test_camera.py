@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from custom_components.robovac_mqtt.camera import async_setup_entry
+from custom_components.robovac_mqtt.camera import EufyMapCamera, async_setup_entry
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
 
@@ -50,3 +50,23 @@ async def test_map_camera_only_created_where_a_map_arrives(
         added_unique_ids={*expected_unique_ids, "dev_camera"},
         platform="camera",
     )
+
+
+def test_map_camera_exposes_the_mqtt_stream_pose():
+    """Robots without the P2P feed report the MQTT pose and dock in the same format."""
+    coordinator = MagicMock(spec=EufyCleanCoordinator)
+    coordinator.device_id = "dev"
+    coordinator.p2p = None
+    coordinator.data = VacuumState()
+    coordinator.calibration_points.return_value = None
+    coordinator.stream_pose.return_value = (3, -4, 157)
+    coordinator.stream_dock.return_value = (1, -29)
+    attrs = EufyMapCamera(coordinator).extra_state_attributes
+    assert attrs["robot"] == {"x": 3, "y": -4, "theta": 157}
+    assert attrs["dock"] == {"x": 1, "y": -29}
+
+    coordinator.stream_pose.return_value = None
+    coordinator.stream_dock.return_value = None
+    attrs = EufyMapCamera(coordinator).extra_state_attributes
+    assert "robot" not in attrs
+    assert "dock" not in attrs

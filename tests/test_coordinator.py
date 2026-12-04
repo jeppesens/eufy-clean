@@ -1,6 +1,7 @@
 """Unit tests for the EufyCleanCoordinator."""
 
 import io
+import json
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,8 +15,9 @@ from custom_components.robovac_mqtt.api.map_stream import MapData
 from custom_components.robovac_mqtt.const import DPS_MAP, WORK_STATE_REMOTE_CTRL
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
+from custom_components.robovac_mqtt.proto.cloud import stream_pb2
 from custom_components.robovac_mqtt.proto.cloud.control_pb2 import ModeCtrlRequest
-from custom_components.robovac_mqtt.utils import decode
+from custom_components.robovac_mqtt.utils import decode, encode_varint
 
 # pylint: disable=redefined-outer-name
 
@@ -912,3 +914,45 @@ def test_s1_pro_room_command_uses_its_model_context(mock_hass, mock_login, conne
     command = coordinator.build_device_command("room_clean", room_ids=[6, 2], map_id=7)
     rooms = decode(ModeCtrlRequest, command["152"]).select_rooms_clean.rooms
     assert [(room.id, room.order) for room in rooms] == [(6, 0), (2, 1)]
+
+
+def _pose_frame(x_cm: int, y_cm: int, theta: int) -> bytes:
+    """A biz/ frame carrying one DynamicData robot pose, as the MQTT stream sends it."""
+    message = stream_pb2.DynamicData()
+    message.cur_pose.x, message.cur_pose.y, message.cur_pose.theta = x_cm, y_cm, theta
+    body = message.SerializeToString()
+    hex_data = (encode_varint(len(body)) + body).hex()
+    return json.dumps({"payload": {"data": {"channel_id": 9, "data": hex_data}}}).encode()
+
+
+def test_stream_pose_signals_map_cards_on_every_move(mock_hass, mock_login):
+    """The MQTT pose is kept in world cm and announced without waiting for a re-render."""
+    coordinator = EufyCleanCoordinator(
+        mock_hass, mock_login, {"deviceId": "d", "deviceModel": "T2351", "deviceName": "Vac"}
+    )
+    coordinator._map_data = MapData(
+        raw_pixels=b"", width=40, height=40, origin_x=-100, origin_y=-50, resolution=5
+    )
+    coordinator._last_robot_render = float("inf")
+    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send") as send:
+        coordinator._handle_biz_message(_pose_frame(20, 30, 157))
+        coordinator._handle_biz_message(_pose_frame(20, 30, 157))
+        coordinator._handle_biz_message(_pose_frame(25, 30, 157))
+    moved = [c for c in send.call_args_list if c.args[1] == "robovac_mqtt_d_robot_moved"]
+    assert len(moved) == 2
+    assert coordinator.stream_pose() == (25, 30, 157)
+
+    coordinator._handle_biz_message(_pose_frame(5000, 5000, 0))
+    assert coordinator.stream_pose() is None
+
+
+def test_stream_dock_in_world_cm(mock_hass, mock_login):
+    coordinator = EufyCleanCoordinator(
+        mock_hass, mock_login, {"deviceId": "d", "deviceModel": "T2351", "deviceName": "Vac"}
+    )
+    assert coordinator.stream_dock() is None
+    coordinator._map_data = MapData(
+        raw_pixels=b"", width=40, height=40, origin_x=-100, origin_y=-50, resolution=5
+    )
+    coordinator._dock_pixel = (4, 2)
+    assert coordinator.stream_dock() == (-80, -40)

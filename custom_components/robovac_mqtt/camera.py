@@ -135,6 +135,11 @@ class EufyMapCamera(CoordinatorEntity[EufyCleanCoordinator], Camera):
                 for o in self.coordinator.p2p.state.obstacles
                 if o.points
             ]
+        else:
+            if (pose := self.coordinator.stream_pose()) is not None:
+                attrs["robot"] = {"x": pose[0], "y": pose[1], "theta": pose[2]}
+            if (dock := self.coordinator.stream_dock()) is not None:
+                attrs["dock"] = {"x": dock[0], "y": dock[1]}
         return attrs
 
     async def async_camera_image(
@@ -144,13 +149,14 @@ class EufyMapCamera(CoordinatorEntity[EufyCleanCoordinator], Camera):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{DOMAIN}_{self.coordinator.device_id}_map_updated",
-                self._handle_map_update,
+        for signal in ("map_updated", "robot_moved"):
+            self.async_on_remove(
+                async_dispatcher_connect(
+                    self.hass,
+                    f"{DOMAIN}_{self.coordinator.device_id}_{signal}",
+                    self._handle_map_update,
+                )
             )
-        )
 
     @callback
     def _handle_map_update(self) -> None:
