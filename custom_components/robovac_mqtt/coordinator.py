@@ -165,6 +165,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._map_data_chan_id: int | None = None
         self._map_data: MapData | None = None
         self._robot_pixel: tuple[int, int] | None = None
+        self._robot_pose: tuple[int, int, int] | None = None
         self._current_room: tuple[int | None, str | None] = (None, None)
         self._robot_trail: list[tuple[int, int]] = []
         self._dock_pixel: tuple[int, int] | None = None
@@ -672,6 +673,10 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             if pose is not None:
                 robot_px = self._pose_to_pixel(pose[0], pose[1])
                 if robot_px is not None:
+                    if pose != self._robot_pose:
+                        self._robot_pose = pose
+                        # Map cards follow the robot between the throttled re-renders.
+                        async_dispatcher_send(self.hass, f"{DOMAIN}_{self.device_id}_robot_moved")
                     # Only accumulate trail during active cleaning — poses that arrive
                     # while returning or docked would create through-wall lines on resume.
                     if self.data.activity == "cleaning":
@@ -694,6 +699,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                             self._rerender_map()
                 else:
                     self._robot_pixel = None
+                    self._robot_pose = None
                     self._update_current_room()
             return
 
@@ -733,6 +739,18 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
         self._map_data = map_data
         self._rerender_map()
+
+    def stream_pose(self) -> tuple[int, int, int] | None:
+        """Robot pose from the MQTT stream: world centimetres and theta in centiradians."""
+        return self._robot_pose
+
+    def stream_dock(self) -> tuple[int, int] | None:
+        """Dock position in world centimetres, from where the robot last docked."""
+        md, pixel = self._map_data, self._dock_pixel
+        if md is None or pixel is None:
+            return None
+        res = md.resolution or 5
+        return md.origin_x + pixel[0] * res, md.origin_y + pixel[1] * res
 
     def calibration_points(self) -> list[dict[str, dict[str, float]]] | None:
         """Three world-cm <-> image-pixel pairs for the current map image.
