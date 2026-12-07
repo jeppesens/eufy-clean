@@ -20,7 +20,7 @@ from custom_components.robovac_mqtt.vacuum import _ZONE_CM, RoboVacMQTTEntity
 
 def test_rect_becomes_ordered_quad():
     assert rects_cm_to_quads([[250, 100, 100, -50]]) == [
-        [(100, -50), (250, -50), (250, 100), (100, 100)]
+        [(100, 100), (250, 100), (250, -50), (100, -50)]
     ]
 
 
@@ -75,7 +75,7 @@ async def test_async_clean_zone_converts_cm_rects(coordinator):
     )
     coordinator.build_device_command.assert_called_once_with(
         "zone_clean",
-        zones_cm=[[(0, 0), (100, 0), (100, 50), (0, 50)]],
+        zones_cm=[[(0, 50), (100, 50), (100, 0), (0, 0)]],
         map_id=4,
         clean_times=2,
     )
@@ -93,7 +93,7 @@ async def test_async_clean_spot_at_is_a_square_zone(coordinator):
     await RoboVacMQTTEntity(coordinator).async_clean_spot_at(25, 239, size=100)
     coordinator.build_device_command.assert_called_once_with(
         "zone_clean",
-        zones_cm=[[(-25, 189), (75, 189), (75, 289), (-25, 289)]],
+        zones_cm=[[(-25, 289), (75, 289), (75, 189), (-25, 189)]],
         map_id=4,
         clean_times=1,
     )
@@ -125,7 +125,7 @@ async def test_send_command_zones_cm_keeps_map_id_and_clamps_passes(coordinator)
     )
     coordinator.build_device_command.assert_called_once_with(
         "zone_clean",
-        zones_cm=[[(0, 0), (10, 0), (10, 10), (0, 10)]],
+        zones_cm=[[(0, 10), (10, 10), (10, 0), (0, 0)]],
         map_id=7,
         clean_times=3,
     )
@@ -144,7 +144,7 @@ async def test_send_command_zones_cm_rejects_bad_params(coordinator, params):
 async def test_one_rectangle_without_the_outer_list(coordinator):
     await RoboVacMQTTEntity(coordinator).async_clean_zone([0, 0, 100, 50])
     assert coordinator.build_device_command.call_args.kwargs["zones_cm"] == [
-        [(0, 0), (100, 0), (100, 50), (0, 50)]
+        [(0, 50), (100, 50), (100, 0), (0, 0)]
     ]
 
 
@@ -164,7 +164,7 @@ async def test_zone_clean_end_to_end_protobuf(coordinator):
     assert zones.map_id == 4 and zones.zones[0].clean_times == 2
     quad = zones.zones[0].quadrangle
     corners = [(p.x, p.y) for p in (quad.p0, quad.p1, quad.p2, quad.p3)]
-    assert sorted(corners) == sorted([(-25, 189), (75, 189), (75, 289), (-25, 289)])
+    assert corners == [(-25, 289), (75, 289), (75, 189), (-25, 189)]
 
 
 @pytest.mark.parametrize("bad", ["nan", "inf", 2e5, -2e5])

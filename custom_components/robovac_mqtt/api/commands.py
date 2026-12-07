@@ -313,7 +313,9 @@ def rects_cm_to_quads(rects: Any) -> list[list[tuple[int, int]]]:
             if len(zone) == 4 and not any(isinstance(v, (list, tuple)) for v in zone):
                 x0, y0, x1, y1 = (_cm(v) for v in zone)
                 xa, xb, ya, yb = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
-                pts = [(xa, ya), (xb, ya), (xb, yb), (xa, yb)]
+                # Same order as normalized_rects_to_quads_cm (validated on an X10):
+                # (xmin, ymax) first, then clockwise in the robot's y-up frame.
+                pts = [(xa, yb), (xb, yb), (xb, ya), (xa, ya)]
             elif len(zone) == 4 and all(len(p) == 2 for p in zone):
                 pts = [(_cm(p[0]), _cm(p[1])) for p in zone]
             else:
