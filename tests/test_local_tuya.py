@@ -100,6 +100,39 @@ async def test_send_command_can_skip_the_reply_wait(patch_tinytuya, fake_dev):
 
 
 @pytest.mark.asyncio
+async def test_send_command_returns_and_dispatches_the_reply(patch_tinytuya, fake_dev):
+    """The device's answer to a write (say, a refused clean) is a push and the result."""
+    fake_dev.set_multiple_values.return_value = {"dps": {"152": "BAgBGAE="}}
+    client = LocalTuyaClient(device_id="dev1", local_key="k" * 16, host="1.2.3.4")
+    received: list[bytes] = []
+    client.set_on_message(received.append)
+    await client.connect()
+    try:
+        reply = await client.send_command({"152": "AA=="})
+    finally:
+        await client.disconnect()
+    assert reply == {"152": "BAgBGAE="}
+    inner = json.loads(json.loads(received[-1].decode())["payload"])
+    assert inner == {"data": {"152": "BAgBGAE="}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [{"Error": "timeout"}, {"dps": {}}, None])
+async def test_send_command_without_a_reply_returns_none(
+    answer, patch_tinytuya, fake_dev
+):
+    """An error-info dict, an empty reply or no reply at all returns None."""
+    fake_dev.set_multiple_values.return_value = answer
+    client = LocalTuyaClient(device_id="dev1", local_key="k" * 16, host="1.2.3.4")
+    client.set_on_message(lambda _b: None)
+    await client.connect()
+    try:
+        assert await client.send_command({"152": "AA=="}) is None
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_send_command_when_disconnected_raises(patch_tinytuya):
     """Sending without connect() must error so callers see the failure."""
     client = LocalTuyaClient(

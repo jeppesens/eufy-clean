@@ -1104,15 +1104,20 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
     ) -> None:
         """Fail the call when the robot refused the clean it was just asked to start.
 
-        Only START_* methods raise, and only when the reply names the method that
-        was sent: a stop or pause the robot declines (say, on a docked robot) is
-        logged by the parser, and must not break a "stop, then return" script.
+        Only START_* methods other than START_GOHOME raise, and only when the
+        reply names the method that was sent: a stop, pause or return the robot
+        declines (say, on a docked robot) is logged by the parser, and must not
+        break a "stop, then return" script.
         """
         play_pause = DPS_MAP["PLAY_PAUSE"]
         if not reply or play_pause not in command or play_pause not in reply:
             return
         rejected = rejected_mode_ctrl(reply[play_pause])
-        if rejected is None or not rejected[1].startswith("START_"):
+        if (
+            rejected is None
+            or not rejected[1].startswith("START_")
+            or rejected[0] == ModeCtrlRequest.START_GOHOME
+        ):
             return
         try:
             sent = decode(ModeCtrlRequest, command[play_pause]).method
