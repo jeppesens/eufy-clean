@@ -8,7 +8,11 @@ import pytest
 from custom_components.robovac_mqtt.api.commands import (
     _build_off_peak_sub_bytes,
     build_command,
+    build_divide_room_command,
     build_map_load_command,
+    build_map_save_command,
+    build_merge_rooms_command,
+    build_rename_room_command,
     build_set_boost_iq_command,
     build_set_child_lock_command,
     build_set_cleaning_intensity_command,
@@ -20,6 +24,7 @@ from custom_components.robovac_mqtt.api.commands import (
     build_set_volume_command,
     build_set_volume_novel_command,
     build_set_water_level_command,
+    build_start_mapping_command,
     build_zone_clean_command,
 )
 from custom_components.robovac_mqtt.api.parser import (
@@ -479,3 +484,58 @@ def test_s1_pro_remote_direction_uses_the_v2_normal_envelope(direction, value):
     assert set(request) == {2}  # normal remains present even with default value 0
     assert _decode_raw_varints(request[2]).get(1, 0) == value
     assert build_command("remote_move", model="T2351", direction=direction) == build_command("remote_move", direction=direction)
+
+
+# ── mapping and room edits ───────────────────────────────────────────
+
+
+def test_start_mapping():
+    req = decode(ModeCtrlRequest, build_start_mapping_command()["152"])
+    assert req.method == ModeCtrlRequest.START_FAST_MAPPING
+
+
+def test_map_save():
+    req = decode(MultiMapsManageRequest, build_map_save_command(7)["172"])
+    assert req.method == MultiMapsManageRequest.MAP_SAVE
+    assert req.seq == 7 and req.save_options.multi_map_sw.value is True
+    # the exact bytes an S1 Pro accepted on 23 Nov 2026
+    assert build_map_save_command(7) == {"172": "CggFEAcqBAoCCAE="}
+    assert build_command("map_save", seq=7) == build_map_save_command(7)
+
+
+def test_rename_room():
+    req = decode(MapEditRequest, build_rename_room_command(1, 3, " Dining Room ")["170"])
+    assert req.method == MapEditRequest.RENAME_ROOM
+    assert (req.map_id, req.room_desc.id, req.room_desc.name) == (1, 3, "Dining Room")
+    assert not build_rename_room_command(1, 3, "  ")
+
+
+def test_merge_rooms_drops_duplicate_ids():
+    req = decode(MapEditRequest, build_merge_rooms_command(1, [2, "3", 2])["170"])
+    assert req.method == MapEditRequest.MERGE_ROOMS
+    assert list(req.merge_rooms.room_ids) == [2, 3]
+    assert not build_merge_rooms_command(1, [2, 2])
+
+
+def test_divide_room_needs_two_different_points():
+    cmd = build_divide_room_command(1, 2, [(0, 0), (100.4, -50.6)])
+    req = decode(MapEditRequest, cmd["170"])
+    assert req.method == MapEditRequest.DIVIDE_ROOM
+    assert req.divide_room.room_id == 2
+    assert [(p.x, p.y) for p in req.divide_room.points] == [(0, 0), (100, -51)]
+    assert not build_divide_room_command(1, 2, [(0, 0)])
+    assert not build_divide_room_command(1, 2, [(0, 0), (0.2, 0.3)])
+    assert not build_divide_room_command(1, 2, [(0, 0), (1, 1), (2, 0)])
+
+
+@pytest.mark.parametrize(
+    ("command", "kwargs"),
+    [
+        ("rename_room", {"room_id": 1, "name": "x"}),  # no map_id
+        ("rename_room", {"map_id": 1, "name": "x"}),  # no room_id
+        ("divide_room", {"map_id": 1, "points_cm": [(0, 0), (1, 1)]}),
+        ("merge_rooms", {"room_ids": [1, 2]}),
+    ],
+)
+def test_build_command_needs_explicit_ids(command, kwargs):
+    assert not build_command(command, **kwargs)

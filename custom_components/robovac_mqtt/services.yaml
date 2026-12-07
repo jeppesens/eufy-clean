@@ -142,9 +142,10 @@ start_mapping:
     Build a new map: the robot explores the whole floor without cleaning, then
     docks and splits the map into rooms. A new map may REPLACE the current one,
     with its room names, room settings and no-go zones, so this needs replace_map
-    when the robot already has rooms. The robot must be docked or idle. Open every
-    internal door first; tidy the rooms afterwards with merge_rooms, divide_room and
-    rename_room.
+    when the robot already has rooms. The robot must be docked or idle with no job
+    pending (no mid-clean mop wash, recharge-and-resume, paused clean, dust
+    emptying, or a task status of Cleaning). Open every internal door first; tidy the rooms afterwards with
+    merge_rooms, divide_room and rename_room.
   target:
     entity:
       domain: vacuum

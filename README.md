@@ -386,7 +386,7 @@ has cleaned once (or you've edited the map in the app).
 Protobuf robots can build a new map and have its rooms tidied without the Eufy app.
 
 > [!WARNING]
-> A mapping run may **replace** the current map, along with its room names, room settings and no-go zones. `start_mapping` therefore refuses unless the robot is docked or idle, and, when the robot already has rooms, unless you pass `replace_map: true`.
+> A mapping run may **replace** the current map, along with its room names, room settings and no-go zones. `start_mapping` therefore refuses unless the robot is docked or idle with no job pending (not during a mid-clean mop wash, a recharge-and-resume, a paused clean or dust emptying, or while its task status reads Cleaning), and, when the robot already has rooms, unless you pass `replace_map: true`.
 
 ```yaml
 # 1. Explore the whole floor without cleaning (open every internal door first)

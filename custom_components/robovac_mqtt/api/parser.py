@@ -1067,6 +1067,14 @@ def _deduplicate_room_names(rooms: list[dict[str, Any]]) -> list[dict[str, Any]]
     return [{**room, "name": name} for room, name in zip(rooms, deduped)]
 
 
+def _enum_name(enum: Any, value: int) -> str:
+    """Name a protobuf enum value, or give the number if the enum lacks it."""
+    try:
+        return str(enum.Name(value))
+    except ValueError:
+        return str(value)
+
+
 def _log_map_edit_response(value: Any) -> None:
     """Surface the robot's answer to a map edit.
 
@@ -1074,22 +1082,30 @@ def _log_map_edit_response(value: Any) -> None:
     e.g. ``AggB`` for a successful divide. A failed edit (rooms not adjacent,
     area too small, too many rooms) is otherwise invisible: the service call
     itself has already succeeded.
+
+    Some robots echo the ``MapEditRequest`` itself on 170. Its ``map_id`` sits
+    where a response keeps ``result`` (map 2 would read as FAILED), so a payload
+    that carries request parameters is skipped.
     """
     try:
+        req = decode(MapEditRequest, value)
         resp = decode(MapEditResponse, value)
     except Exception as err:  # noqa: BLE001 - malformed DPS must not break parsing
         _LOGGER.debug("Unreadable map edit response %r: %s", value, err)
         return
-    method = MapEditRequest.Method.Name(resp.method)
+    method = _enum_name(MapEditRequest.Method, resp.method)
+    if req.WhichOneof("Param"):
+        _LOGGER.debug("Ignoring the echoed map edit request %s", method)
+        return
     if resp.result == MapEditResponse.FAILED:
         _LOGGER.warning(
             "The robot rejected the map edit %s (%s)",
             method,
-            MapEditResponse.FailCode.Value.Name(resp.fail_code.value),
+            _enum_name(MapEditResponse.FailCode.Value, resp.fail_code.value),
         )
     else:
         _LOGGER.debug(
-            "Map edit %s: %s", method, MapEditResponse.Result.Name(resp.result)
+            "Map edit %s: %s", method, _enum_name(MapEditResponse.Result, resp.result)
         )
 
 

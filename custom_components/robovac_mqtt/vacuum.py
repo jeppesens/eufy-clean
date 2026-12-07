@@ -36,6 +36,7 @@ from .api.commands import REMOTE_DIRECTIONS, build_command
 from .const import (
     DOMAIN,
     EUFY_CLEAN_NOVEL_CLEAN_SPEED,
+    JOB_TASK_STATUSES,
     LEGACY_CLEAN_SPEEDS,
     SCALAR_SUCTION_LEVELS,
     WORK_STATE_REMOTE_CTRL,
@@ -147,6 +148,11 @@ def _finite(value: float) -> float:
 # A room id and a map-frame coordinate (cm), bounded to what the protobufs carry.
 _ROOM_ID = vol.All(vol.Coerce(int), vol.Range(min=0, max=0xFFFF))
 _MAP_CM = vol.All(vol.Coerce(float), _finite, vol.Range(min=-100_000, max=100_000))
+
+# Task statuses that refuse start_mapping on a docked robot: a job paused at the
+# dock, or "Cleaning", which a robot reports while the dock washes or dries its
+# mop with the job still under way (WorkStatus CLEANING, docked).
+_MAPPING_BLOCKED_TASK_STATUSES = (*JOB_TASK_STATUSES, "Cleaning")
 
 
 async def async_setup_entry(
@@ -640,12 +646,19 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         """Explore the whole floor without cleaning to build a new map.
 
         A new map can replace the current one (rooms, names, zones), so it needs
-        replace_map when rooms exist, and the robot must be on the dock or idle.
+        replace_map when rooms exist, and the robot must be on the dock or idle
+        with no job pending. A mid-clean mop wash or a recharge-and-resume also
+        reads as docked, so the task status is checked too.
         """
         data = self.coordinator.data
         if data.activity not in ("docked", "charging", "idle"):
             raise HomeAssistantError(
                 f"start_mapping: the robot is {data.activity}; dock it or stop it first"
+            )
+        if data.task_status in _MAPPING_BLOCKED_TASK_STATUSES:
+            raise HomeAssistantError(
+                f"start_mapping: a job is still pending ({data.task_status}); "
+                "let it finish or stop it first"
             )
         if data.rooms and not replace_map:
             raise HomeAssistantError(
