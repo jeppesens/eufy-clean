@@ -639,7 +639,7 @@ KNOWN_UNPROCESSED_DPS: frozenset[str] = frozenset(
             "MAP_STREAM"
         ],  # 166 - debug/metadata on T2351 (map data is local P2P only)
         # Note: DPS 169 (MAP_MANAGE) is now parsed as DeviceInfo
-        DPS_MAP["MAP_EDIT_REQUEST"],  # 170 - MapEditRequest echo
+        DPS_MAP["MAP_EDIT_REQUEST"],  # 170 - MapEditResponse (logged) or a request echo
         # Unknown DPS keys observed in the wild:
         "150",  # Unknown, value: None
         "151",  # Unknown, value: True
@@ -818,6 +818,10 @@ DOCK_ACTIVITY_STATES = (
     "Making disinfectant",
     "Cutting hair",
 )
+
+# Docked task statuses that are still part of a job. Drying reads Completed,
+# so it is caught through the work state and DOCK_ACTIVITY_STATES instead.
+JOB_TASK_STATUSES = ("Washing Mop", "Emptying Dust", "Charging (Resume)", "Paused")
 
 
 # Modes that imply APP trigger source

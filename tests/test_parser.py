@@ -1,8 +1,17 @@
 """Unit tests for api/parser.py: work status mapping, cleaning parameters,
 room name parsing, deduplication, and related const lookups."""
 
+import logging
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from custom_components.robovac_mqtt.api.commands import (
+    build_divide_room_command,
+    build_merge_rooms_command,
+    build_rename_room_command,
+    build_set_room_custom_command,
+)
 from custom_components.robovac_mqtt.api.parser import (
     _deduplicate_room_names,
     _map_task_status,
@@ -21,6 +30,10 @@ from custom_components.robovac_mqtt.proto.cloud.common_pb2 import Numerical
 from custom_components.robovac_mqtt.proto.cloud.consumable_pb2 import ConsumableResponse
 from custom_components.robovac_mqtt.proto.cloud.error_code_pb2 import ErrorCode
 from custom_components.robovac_mqtt.proto.cloud.language_pb2 import LanguageResponse
+from custom_components.robovac_mqtt.proto.cloud.map_edit_pb2 import (
+    MapEditRequest,
+    MapEditResponse,
+)
 from custom_components.robovac_mqtt.proto.cloud.station_pb2 import StationResponse
 from custom_components.robovac_mqtt.proto.cloud.work_status_pb2 import WorkStatus
 from custom_components.robovac_mqtt.utils import encode_message
@@ -871,3 +884,54 @@ def _error_payload(**fields) -> str:
 def test_a_newly_raised_fault_is_reported():
     _, changes = update_state(VacuumState(), {DPS_MAP["ERROR_CODE"]: _error_payload(new_error=[75])})
     assert changes["error_code"] == 75
+
+
+# ── map edit replies (on the request DP, 170) ────────────────────────
+
+
+def _map_edit_reply(result, fail=0, method=MapEditRequest.MERGE_ROOMS):
+    resp = MapEditResponse(method=method, result=result)
+    resp.fail_code.value = fail
+    return {"170": encode_message(resp)}
+
+
+def test_rejected_map_edit_is_logged_as_a_warning(caplog):
+    with caplog.at_level(logging.WARNING):
+        update_state(VacuumState(), _map_edit_reply(MapEditResponse.FAILED, 2))
+    assert "rejected the map edit MERGE_ROOMS (ROOM_UNADJACENT)" in caplog.text
+
+
+def test_successful_map_edit_is_not_a_warning(caplog):
+    with caplog.at_level(logging.WARNING):
+        update_state(VacuumState(), _map_edit_reply(MapEditResponse.SUCCESS))
+        update_state(VacuumState(), {"170": "not base64!"})
+        update_state(VacuumState(), {"170": "AggB"})  # real S1 Pro reply to a divide
+    assert "rejected" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        # map 1 reads as STARTED, map 2 as FAILED, map 3+ is outside Result
+        build_merge_rooms_command(1, [1, 2]),
+        build_merge_rooms_command(2, [1, 2]),
+        build_divide_room_command(3, 1, [(0, 0), (10, 10)]),
+        build_rename_room_command(7, 1, "Hall"),
+        build_set_room_custom_command([1], map_id=3),
+    ],
+    ids=["map1", "map2", "map3_divide", "map7_rename", "map3_room_custom"],
+)
+def test_echoed_map_edit_request_is_ignored(caplog, echo):
+    with caplog.at_level(logging.DEBUG):
+        update_state(VacuumState(), echo)
+    assert "Ignoring the echoed map edit request" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_map_edit_reply_with_unknown_enum_values(caplog):
+    with caplog.at_level(logging.DEBUG):
+        update_state(VacuumState(), _map_edit_reply(MapEditResponse.FAILED, 9, method=42))
+        update_state(VacuumState(), _map_edit_reply(5))
+    assert "rejected the map edit 42 (9)" in caplog.text
+    assert "Map edit MERGE_ROOMS: 5" in caplog.text
+    assert "Error parsing DPS" not in caplog.text

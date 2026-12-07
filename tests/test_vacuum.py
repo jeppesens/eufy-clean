@@ -3,19 +3,33 @@
 # pylint: disable=redefined-outer-name, unused-argument
 
 import asyncio
+import re
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import voluptuous as vol
 from homeassistant.components.vacuum import VacuumActivity
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.robovac_mqtt.api.commands import build_command
+from custom_components.robovac_mqtt.api.parser import update_state
 from custom_components.robovac_mqtt.const import (
+    DPS_MAP,
     EUFY_CLEAN_CLEAN_SPEED,
     EUFY_CLEAN_VACUUMCLEANER_STATE,
 )
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
-from custom_components.robovac_mqtt.vacuum import RoboVacMQTTEntity
+from custom_components.robovac_mqtt.proto.cloud.map_edit_pb2 import MapEditRequest
+from custom_components.robovac_mqtt.proto.cloud.work_status_pb2 import WorkStatus
+from custom_components.robovac_mqtt.utils import decode, encode_message
+from custom_components.robovac_mqtt.vacuum import (
+    _MAP_CM,
+    _MAPPING_BLOCKED_TASK_STATUSES,
+    _ROOM_ID,
+    RoboVacMQTTEntity,
+)
 
 
 @pytest.fixture
@@ -566,3 +580,179 @@ def test_vacuum_error_codes_attribute_holds_screen_codes_for_the_s1_pro(mock_coo
     attrs = RoboVacMQTTEntity(mock_coordinator, mock_config_entry).extra_state_attributes
     assert attrs["error_codes"] == ["E75"] and attrs["error_codes_raw"] == [19924741]
     assert attrs["warn_codes"] == []
+
+
+# ── map building and room edits ──────────────────────────────────────
+
+
+@pytest.fixture
+def map_coordinator():
+    """A protobuf robot on its dock whose commands are really built."""
+    c = MagicMock()
+    c.device_id = "dev"
+    c.device_name = "Test Vacuum"
+    c.device_model = "T2080A"
+    c.api_type = "novel"
+    c.data = VacuumState(activity="docked")
+    c.async_send_command = AsyncMock()
+    c.build_device_command = MagicMock(side_effect=build_command)
+    c.resolve_map_id = MagicMock(return_value=7)
+    return c
+
+
+def _docked(build, dock_status: str = "Idle") -> VacuumState:
+    """Parse a WorkStatus built by *build*, with the dock in *dock_status*."""
+    ws = WorkStatus()
+    build(ws)
+    state, _ = update_state(
+        VacuumState(dock_status=dock_status),
+        {DPS_MAP["WORK_STATUS"]: encode_message(ws)},
+    )
+    return state
+
+
+def _mid_clean_wash_state5(ws):
+    ws.state = 5
+    ws.go_wash.mode = 1  # WASHING
+
+
+def _mid_clean_wash_charging(ws):
+    ws.state = 3
+    ws.cleaning.state = 1  # PAUSED (the dock is washing)
+
+
+def _dock_wash_mid_clean(ws):
+    ws.state = 5
+    ws.station.washing_drying_system.SetInParent()  # WASHING, no go_wash
+
+
+def _recharge_and_resume(ws):
+    ws.state = 3
+    ws.breakpoint.state = 0  # resumable
+
+
+def _paused_on_dock(ws):
+    ws.state = 3
+    ws.cleaning.state = 1  # PAUSED
+
+
+def _emptying_dust(ws):
+    ws.state = 3
+    ws.station.dust_collection_system.SetInParent()
+
+
+def _done_on_dock(ws):
+    ws.state = 3
+
+
+def _drying_after_a_clean(ws):
+    ws.state = 5
+    ws.go_wash.mode = 2  # DRYING
+
+
+async def test_save_map_service(map_coordinator):
+    await RoboVacMQTTEntity(map_coordinator).async_save_map()
+    assert "172" in map_coordinator.async_send_command.await_args.args[0]
+
+
+async def test_edit_services_target_the_active_map(map_coordinator):
+    vac = RoboVacMQTTEntity(map_coordinator)
+    await vac.async_rename_room(3, "Dining Room")
+    await vac.async_merge_rooms([2, 3])
+    await vac.async_divide_room(2, [[0, 0], [100, 50]])
+    sent = [c.args[0]["170"] for c in map_coordinator.async_send_command.await_args_list]
+    reqs = [decode(MapEditRequest, v) for v in sent]
+    assert [r.map_id for r in reqs] == [7, 7, 7]
+    assert reqs[0].room_desc.name == "Dining Room"
+
+
+async def test_start_mapping_on_a_map_less_robot(map_coordinator):
+    await RoboVacMQTTEntity(map_coordinator).async_start_mapping()
+    assert "152" in map_coordinator.async_send_command.await_args.args[0]
+
+
+async def test_start_mapping_needs_replace_map_when_rooms_exist(map_coordinator):
+    map_coordinator.data = VacuumState(activity="docked", rooms=[{"id": 1, "name": "Hall"}])
+    vac = RoboVacMQTTEntity(map_coordinator)
+    with pytest.raises(HomeAssistantError, match="replace_map"):
+        await vac.async_start_mapping()
+    map_coordinator.async_send_command.assert_not_awaited()
+    await vac.async_start_mapping(replace_map=True)
+    map_coordinator.async_send_command.assert_awaited_once()
+
+
+@pytest.mark.parametrize("activity", ["cleaning", "returning", "paused", "error"])
+async def test_start_mapping_refused_unless_docked_or_idle(map_coordinator, activity):
+    map_coordinator.data = VacuumState(activity=activity)
+    with pytest.raises(HomeAssistantError, match=activity):
+        await RoboVacMQTTEntity(map_coordinator).async_start_mapping(replace_map=True)
+    map_coordinator.async_send_command.assert_not_awaited()
+
+
+# Docked states with a job pending: (WorkStatus builder, dock status, task status).
+_PENDING_JOBS = [
+    (_mid_clean_wash_state5, "Idle", "Washing Mop"),
+    (_mid_clean_wash_charging, "Washing", "Washing Mop"),
+    (_dock_wash_mid_clean, "Idle", "Cleaning"),
+    (_recharge_and_resume, "Idle", "Charging (Resume)"),
+    (_paused_on_dock, "Idle", "Paused"),
+    (_emptying_dust, "Idle", "Emptying Dust"),
+]
+
+
+def test_pending_job_cases_cover_every_blocked_task_status():
+    assert {task for _, _, task in _PENDING_JOBS} == set(_MAPPING_BLOCKED_TASK_STATUSES)
+
+
+@pytest.mark.parametrize(("build", "dock_status", "task_status"), _PENDING_JOBS)
+async def test_start_mapping_refused_with_a_job_pending_on_the_dock(
+    map_coordinator, build, dock_status, task_status
+):
+    state = _docked(build, dock_status)
+    assert (state.activity, state.task_status) == ("docked", task_status)
+    map_coordinator.data = replace(state, rooms=[{"id": 1, "name": "Hall"}])
+    with pytest.raises(HomeAssistantError, match=r"job is still pending \(" + re.escape(task_status)):
+        await RoboVacMQTTEntity(map_coordinator).async_start_mapping(replace_map=True)
+    map_coordinator.async_send_command.assert_not_awaited()
+
+
+@pytest.mark.parametrize("build", [_done_on_dock, _drying_after_a_clean])
+async def test_start_mapping_allowed_when_the_job_is_done(map_coordinator, build):
+    state = _docked(build)
+    assert (state.activity, state.task_status) == ("docked", "Completed")
+    map_coordinator.data = replace(state, rooms=[{"id": 1, "name": "Hall"}])
+    await RoboVacMQTTEntity(map_coordinator).async_start_mapping(replace_map=True)
+    assert "152" in map_coordinator.async_send_command.await_args.args[0]
+
+
+async def test_map_services_refuse_legacy_robots(map_coordinator):
+    map_coordinator.api_type = "legacy"
+    with pytest.raises(HomeAssistantError, match="protobuf"):
+        await RoboVacMQTTEntity(map_coordinator).async_rename_room(1, "x")
+    map_coordinator.async_send_command.assert_not_awaited()
+
+
+async def test_map_services_invalid_parameters_raise(map_coordinator):
+    vac = RoboVacMQTTEntity(map_coordinator)
+    with pytest.raises(HomeAssistantError, match="invalid"):
+        await vac.async_merge_rooms([2, 2])
+    with pytest.raises(HomeAssistantError, match="invalid"):
+        await vac.async_divide_room(2, [[0, 0], [float("nan"), 1]])
+    map_coordinator.async_send_command.assert_not_awaited()
+
+
+@pytest.mark.parametrize("bad", ["two", -1, 0x10000, 2**32])
+def test_room_id_schema_rejects(bad):
+    with pytest.raises(vol.Invalid):
+        _ROOM_ID(bad)
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", 1e12, -2e5])
+def test_map_cm_schema_rejects(bad):
+    with pytest.raises(vol.Invalid):
+        _MAP_CM(bad)
+
+
+def test_map_schemas_accept_real_values():
+    assert _ROOM_ID("3") == 3
+    assert _MAP_CM("-120.5") == -120.5
