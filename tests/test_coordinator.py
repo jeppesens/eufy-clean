@@ -925,34 +925,155 @@ def _pose_frame(x_cm: int, y_cm: int, theta: int) -> bytes:
     return json.dumps({"payload": {"data": {"channel_id": 9, "data": hex_data}}}).encode()
 
 
-def test_stream_pose_signals_map_cards_on_every_move(mock_hass, mock_login):
-    """The MQTT pose is kept in world cm and announced without waiting for a re-render."""
+@pytest.fixture
+def stream_coordinator(mock_hass, mock_login):
+    """An MQTT robot with a map; renders and saves are not run."""
     coordinator = EufyCleanCoordinator(
         mock_hass, mock_login, {"deviceId": "d", "deviceModel": "T2351", "deviceName": "Vac"}
     )
     coordinator._map_data = MapData(
         raw_pixels=b"", width=40, height=40, origin_x=-100, origin_y=-50, resolution=5
     )
+    coordinator._rerender_map = MagicMock()
     coordinator._last_robot_render = float("inf")
-    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send") as send:
+    coordinator.async_set_updated_data = MagicMock(
+        side_effect=lambda state: setattr(coordinator, "data", state)
+    )
+    mock_hass.async_create_task = MagicMock(side_effect=lambda coro, *a, **kw: coro.close())
+    return coordinator
+
+
+def _state(coordinator, **fields):
+    state = VacuumState(**fields)
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.update_state",
+        return_value=(state, {"activity": state.activity}),
+    ):
+        coordinator._handle_mqtt_message(b'{"payload": {"data": {"153": "x"}}}')
+
+
+def _moved_signals(send):
+    return [c for c in send.call_args_list if c.args[1] == "robovac_mqtt_d_robot_moved"]
+
+
+def test_stream_pose_signals_are_throttled(stream_coordinator):
+    """Pose changes reach the map camera at most every 2 s, the latest pose last."""
+    coordinator = stream_coordinator
+    clock = [1000.0]
+    timers = []
+    with (
+        patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send") as send,
+        patch("custom_components.robovac_mqtt.coordinator.time.monotonic", side_effect=lambda: clock[0]),
+        patch(
+            "custom_components.robovac_mqtt.coordinator.async_call_later",
+            side_effect=lambda hass, delay, action: timers.append((delay, action)) or MagicMock(),
+        ),
+    ):
         coordinator._handle_biz_message(_pose_frame(20, 30, 157))
+        assert len(_moved_signals(send)) == 1
+        assert coordinator.stream_pose() == (20, 30, 157)
+
+        clock[0] += 0.5
         coordinator._handle_biz_message(_pose_frame(20, 30, 157))
         coordinator._handle_biz_message(_pose_frame(25, 30, 157))
-    moved = [c for c in send.call_args_list if c.args[1] == "robovac_mqtt_d_robot_moved"]
-    assert len(moved) == 2
-    assert coordinator.stream_pose() == (25, 30, 157)
+        coordinator._handle_biz_message(_pose_frame(25, 30, 300))
+        assert len(_moved_signals(send)) == 1
+        assert [delay for delay, _ in timers] == [1.5]
+        assert coordinator.stream_pose() == (20, 30, 157)
 
-    coordinator._handle_biz_message(_pose_frame(5000, 5000, 0))
-    assert coordinator.stream_pose() is None
+        clock[0] += 1.5
+        timers[0][1](None)
+        assert len(_moved_signals(send)) == 2
+        assert coordinator.stream_pose() == (25, 30, 300)
+
+        clock[0] += 2.0
+        coordinator._handle_biz_message(_pose_frame(30, 30, 300))
+        assert len(_moved_signals(send)) == 3
+        assert len(timers) == 1
 
 
-def test_stream_dock_in_world_cm(mock_hass, mock_login):
-    coordinator = EufyCleanCoordinator(
+def test_stream_pose_leaving_the_map_is_signalled_at_once(stream_coordinator):
+    coordinator = stream_coordinator
+    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send") as send:
+        coordinator._handle_biz_message(_pose_frame(20, 30, 157))
+        coordinator._handle_biz_message(_pose_frame(5000, 5000, 0))
+        assert coordinator.stream_pose() is None
+        assert len(_moved_signals(send)) == 2
+        coordinator._handle_biz_message(_pose_frame(5000, 5000, 0))
+        assert len(_moved_signals(send)) == 2
+
+
+def test_other_camera_writes_keep_the_signalled_pose(stream_coordinator):
+    """Renders and coordinator updates also write the camera; they show the last signalled
+    pose, so only the throttled signal adds recorder rows."""
+    coordinator = stream_coordinator
+    coordinator._last_robot_render = 0.0
+    with (
+        patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"),
+        patch("custom_components.robovac_mqtt.coordinator.async_call_later", return_value=MagicMock()),
+    ):
+        coordinator._handle_biz_message(_pose_frame(20, 30, 157))
+        coordinator._handle_biz_message(_pose_frame(45, 30, 157))
+    coordinator._rerender_map.assert_called()
+    assert coordinator.stream_pose() == (20, 30, 157)
+
+
+def test_shutdown_cancels_a_pending_pose_signal(stream_coordinator):
+    coordinator = stream_coordinator
+    cancel = MagicMock()
+    coordinator._pose_signal_cancel = cancel
+    coordinator.async_shutdown_timers()
+    cancel.assert_called_once()
+    assert coordinator._pose_signal_cancel is None
+
+
+def test_stream_dock_only_at_the_station_and_per_map(stream_coordinator):
+    """The dock is the pose while docked or charging, kept in world cm with its map."""
+    coordinator = stream_coordinator
+    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
+        _state(coordinator, activity="cleaning", map_id=9)
+        coordinator._handle_biz_message(_pose_frame(20, 30, 0))
+        _state(coordinator, activity="idle", map_id=9)
+        assert coordinator.stream_dock() is None
+
+        _state(coordinator, activity="returning", map_id=9)
+        coordinator._handle_biz_message(_pose_frame(-40, -25, 0))
+        _state(coordinator, activity="docked", map_id=9)
+        assert coordinator.stream_dock() == (-40, -25)
+
+        coordinator._map_data.origin_x -= 400
+        assert coordinator.stream_dock() == (-40, -25)
+
+        _state(coordinator, activity="docked", map_id=4)
+        assert coordinator.stream_pose() is None
+        assert coordinator.stream_dock() is None
+
+        _state(coordinator, activity="docked", map_id=9)
+        assert coordinator.stream_dock() == (-40, -25)
+
+
+def test_stream_dock_from_a_pose_that_arrives_while_charging(stream_coordinator):
+    coordinator = stream_coordinator
+    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
+        _state(coordinator, activity="idle", charging=True, map_id=9)
+        coordinator._handle_biz_message(_pose_frame(-40, -25, 0))
+    assert coordinator.stream_dock() == (-40, -25)
+
+
+@pytest.mark.asyncio
+async def test_stream_dock_survives_a_restart(stream_coordinator, mock_hass, mock_login):
+    coordinator = stream_coordinator
+    coordinator.map_image = b"png"
+    coordinator._dock_pose = (-40, -25, 9)
+    coordinator._store = MagicMock(async_load=AsyncMock(return_value={}), async_save=AsyncMock())
+    await coordinator._async_save_map_image()
+    saved = coordinator._store.async_save.call_args.args[0]
+    assert saved["dock_pose"] == [-40, -25, 9]
+
+    restored = EufyCleanCoordinator(
         mock_hass, mock_login, {"deviceId": "d", "deviceModel": "T2351", "deviceName": "Vac"}
     )
-    assert coordinator.stream_dock() is None
-    coordinator._map_data = MapData(
-        raw_pixels=b"", width=40, height=40, origin_x=-100, origin_y=-50, resolution=5
-    )
-    coordinator._dock_pixel = (4, 2)
-    assert coordinator.stream_dock() == (-80, -40)
+    restored._store = MagicMock(async_load=AsyncMock(return_value=saved))
+    await restored.async_load_storage()
+    restored.data = VacuumState(map_id=9)
+    assert restored.stream_dock() == (-40, -25)
