@@ -5,6 +5,8 @@ Covers:
 - RoomSelectEntity prefers overrides when set; falls back to coordinator
   data when not
 - async_select_option translates name -> id correctly via the override
+- The vacuum entity's rooms/segments (and so HA area mapping for clean_area)
+  follow the same overrides
 """
 
 # pylint: disable=redefined-outer-name
@@ -18,6 +20,7 @@ from custom_components.robovac_mqtt.config_flow import (
     _parse_rooms_text,
 )
 from custom_components.robovac_mqtt.select import RoomSelectEntity
+from custom_components.robovac_mqtt.vacuum import RoboVacMQTTEntity
 
 # ── _parse_rooms_text ────────────────────────────────────────────────
 
@@ -148,3 +151,33 @@ async def test_select_duplicate_name_resolves_correct_id():
     c.build_device_command.assert_called_once_with(
         "room_clean", room_ids=[2], map_id=3
     )
+
+
+# ── Vacuum entity ────────────────────────────────────────────────────
+
+
+def test_vacuum_rooms_and_segments_use_overrides():
+    """A device that never reports rooms still exposes the manual ones."""
+    ent = RoboVacMQTTEntity(_coord(room_overrides={5: "Kitchen", 1: "Lounge"}))
+    expected = [{"id": 1, "name": "Lounge"}, {"id": 5, "name": "Kitchen"}]
+    assert ent.extra_state_attributes["rooms"] == expected
+    assert [(s.id, s.name) for s in ent._get_room_segments()] == [
+        ("1", "Lounge"),
+        ("5", "Kitchen"),
+    ]
+
+
+def test_vacuum_overrides_take_priority_over_device_rooms():
+    c = _coord(
+        room_overrides={5: "MyKitchen"},
+        p2p_rooms=[{"id": 1, "name": "DeviceLounge"}],
+    )
+    ent = RoboVacMQTTEntity(c)
+    assert ent.extra_state_attributes["rooms"] == [{"id": 5, "name": "MyKitchen"}]
+
+
+def test_vacuum_falls_back_to_device_rooms_without_overrides():
+    c = _coord(p2p_rooms=[{"id": 1, "name": "DeviceLounge"}])
+    ent = RoboVacMQTTEntity(c)
+    assert ent.extra_state_attributes["rooms"] == [{"id": 1, "name": "DeviceLounge"}]
+    assert [s.id for s in ent._get_room_segments()] == ["1"]

@@ -272,6 +272,9 @@ change only when the dock re-maps the floor plan).
 Overrides also work on the MQTT transport — useful if the auto-discovered
 names from the device aren't friendly enough for your dashboard.
 
+The vacuum entity's `rooms` and `segments` attributes use the same list, so the
+rooms can also be mapped to Home Assistant areas for `vacuum.clean_area`.
+
 ### Cleaning Scenes
 
 ```yaml

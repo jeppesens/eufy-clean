@@ -40,6 +40,7 @@ from .const import (
     WORK_STATE_REMOTE_CTRL,
 )
 from .coordinator import EufyCleanCoordinator
+from .entity import effective_rooms
 from .errors import error_attributes
 
 if TYPE_CHECKING:
@@ -258,7 +259,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
 
     def _get_room_segments(self) -> list[Segment]:
         """Return segments derived from the latest mapped rooms."""
-        rooms = self.coordinator.data.rooms or []
+        rooms = effective_rooms(self.coordinator)
         return [
             Segment(id=str(room["id"]), name=room.get("name") or f"Room {room['id']}")
             for room in rooms
@@ -267,7 +268,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
 
     def _get_extra_room_attributes(self) -> list[dict[str, str]]:
         """Return room attributes derived from current segments."""
-        return _rooms_to_attributes(self.coordinator.data.rooms)
+        return _rooms_to_attributes(effective_rooms(self.coordinator))
 
     def _get_extra_segment_attributes(self) -> list[dict[str, Any]]:
         """Return segment attributes derived from current segments."""

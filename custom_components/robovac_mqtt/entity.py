@@ -14,7 +14,7 @@ to the registry (e.g. no scalar-only switches on X-series devices).
 
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from homeassistant.helpers.entity import Entity
 
@@ -46,3 +46,14 @@ def filter_supported_entities(
         if (supported := getattr(entity, "supported_api_types", None)) is None
         or api_type in supported
     ]
+
+
+def effective_rooms(coordinator: EufyCleanCoordinator) -> list[dict[str, Any]]:
+    """Return the rooms an entity should offer as ``[{"id", "name"}, ...]``.
+
+    Manual room name overrides (options flow) win, sorted by id for a stable
+    order; otherwise the rooms reported by the device.
+    """
+    if overrides := coordinator.room_name_overrides:
+        return [{"id": rid, "name": name} for rid, name in sorted(overrides.items())]
+    return coordinator.data.rooms or []

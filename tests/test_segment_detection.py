@@ -51,6 +51,7 @@ def mock_coordinator():
     coordinator.device_name = "Test Vac"
     coordinator.device_model = "T2118"
     coordinator.data = VacuumState()
+    coordinator.room_name_overrides = {}
     coordinator.async_send_command = AsyncMock()
     coordinator.hass = MagicMock()
 
@@ -317,6 +318,7 @@ async def test_segment_change_detection_end_to_end():
     coordinator.device_id = "test_id"
     coordinator.device_name = "Test Vac"
     coordinator.data = VacuumState()
+    coordinator.room_name_overrides = {}
     coordinator.hass = MagicMock()
     coordinator.hass.config_entries.async_update_entry = MagicMock()
 
@@ -390,6 +392,7 @@ async def test_backward_compatibility_no_config_entry():
     coordinator.device_id = "test_id"
     coordinator.device_name = "Test Vac"
     coordinator.data = VacuumState(rooms=[{"id": 1, "name": "Kitchen"}])
+    coordinator.room_name_overrides = {}
     coordinator.hass = MagicMock()
     coordinator.last_seen_segments = None
     coordinator.async_save_segments = AsyncMock()

@@ -29,7 +29,12 @@ from .const import (
     VOICE_CATALOG,
 )
 from .coordinator import EufyCleanCoordinator
-from .entity import API_TYPE_NOVEL, API_TYPE_SCALAR, filter_supported_entities
+from .entity import (
+    API_TYPE_NOVEL,
+    API_TYPE_SCALAR,
+    effective_rooms,
+    filter_supported_entities,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -389,24 +394,11 @@ class RoomSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
 
     _PLACEHOLDER = "None"
 
-    def _override_rooms(self) -> list[dict[str, Any]]:
-        """Return manual overrides as a [{id, name}] list (sorted by ID for stable ordering)."""
-        overrides = self.coordinator.room_name_overrides
-        if not overrides:
-            return []
-        return [{"id": rid, "name": name} for rid, name in sorted(overrides.items())]
-
-    def _active_rooms(self) -> list[dict[str, Any]]:
-        """Choose between override and P2P-derived rooms (overrides win)."""
-        if rooms := self._override_rooms():
-            return rooms
-        return self.coordinator.data.rooms
-
     @property
     def options(self) -> list[str]:
         """Return available rooms with a placeholder as the first entry."""
         return [self._PLACEHOLDER] + [
-            _format_option_label(r, "Room") for r in self._active_rooms()
+            _format_option_label(r, "Room") for r in effective_rooms(self.coordinator)
         ]
 
     @property
@@ -414,7 +406,7 @@ class RoomSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
         """Return active room if cleaning, otherwise the placeholder."""
         active_ids = set(self.coordinator.data.active_room_ids)
         if active_ids:
-            for r in self._active_rooms():
+            for r in effective_rooms(self.coordinator):
                 if r.get("id") in active_ids:
                     return _format_option_label(r, "Room")
         return self._PLACEHOLDER
@@ -424,7 +416,7 @@ class RoomSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
         if option == self._PLACEHOLDER:
             return
 
-        rooms = self._active_rooms()
+        rooms = effective_rooms(self.coordinator)
         room = next(
             (r for r in rooms if _format_option_label(r, "Room") == option),
             None,
