@@ -160,10 +160,10 @@ def _glyph(font, char: str) -> bytes:
 
 
 def test_label_font_has_accented_letters():
-    """Room names in Spanish/French/German need glyphs outside plain ASCII."""
+    """Room names in European languages need glyphs outside plain ASCII."""
     font = map_render._font(24)
     missing = _glyph(font, "\U0010ffff")  # the font's missing-glyph box
-    for char in "áéíóúüñÁÉÍÓÚÜÑ¿¡çêößșțȘȚ":
+    for char in "áéíóúüñÁÉÍÓÚÜÑ¿¡çêößẞșțȘȚşőłčğ„‚‹›€":
         assert _glyph(font, char) != missing, char
 
 
