@@ -650,6 +650,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
             "cleaning_time": data.cleaning_time,
             "cleaning_area": data.cleaning_area,
             "task_status": data.task_status,
+            "local_only": self.coordinator.local_only,
             "trigger_source": data.trigger_source,
             **error_attributes(data),
             "error_message": data.error_message,
@@ -675,6 +676,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                 self.coordinator.build_device_command("play")
             )
         else:
+            self.coordinator.refuse_offline_whole_house("start_auto")
             await self.coordinator.async_send_command(
                 self.coordinator.build_device_command("start_auto")
             )
@@ -784,6 +786,9 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         if isinstance(params, dict):
             command_kwargs.update(params)
         command_kwargs.update(kwargs)
+        self.coordinator.refuse_offline_whole_house(
+            command, bool(command_kwargs.pop("force", False))
+        )
         # Route raw service commands through the device's DPS protocol too, so
         # e.g. vacuum.send_command "pause" emits a scalar write on scalar
         # (Tuya) devices. build_device_command applies the coordinator's

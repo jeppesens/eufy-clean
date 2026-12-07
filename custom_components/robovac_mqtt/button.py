@@ -214,6 +214,8 @@ class RoboVacButton(CoordinatorEntity[EufyCleanCoordinator], ButtonEntity):
 
     async def async_press(self) -> None:
         """Press the button."""
+        # The same local-only guard as vacuum.start and send_command start_auto.
+        self.coordinator.refuse_offline_whole_house(self._command)
         cmd = self.coordinator.build_device_command(
             self._command,
             **self._command_kwargs,
