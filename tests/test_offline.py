@@ -5,6 +5,7 @@ from custom_components.robovac_mqtt.offline import (
     CLOUD_CHECK_EVERY,
     CLOUD_CHECK_MAX,
     DOCK_AFTER_STOP,
+    ECHO_WINDOW,
     LOCAL_ONLY_AFTER,
     TICK_WINDOW,
     LocalOnlyTracker,
@@ -100,6 +101,29 @@ def test_command_dps_do_not_count_as_cloud_traffic():
     t = _tracker()
     t.record({"152": "AA==", "170": "AggB", "6": 0}, now=10)
     assert t.last_cloud_dps is None
+
+
+def test_an_echo_of_a_dps_ha_just_wrote_does_not_end_local_only():
+    t = _tracker()
+    start = LOCAL_ONLY_AFTER + 1
+    t.record({"6": 0}, now=start)
+    t.note_cloud_status(False, now=start)
+    t.note_write({"154": "x", "173": "y"}, now=start + 10)
+    t.record({"173": "y"}, now=start + 10 + ECHO_WINDOW)
+    assert t.local_only(now=start + 11 + ECHO_WINDOW)
+    # a DPS HA did not write still ends it, even inside the window
+    t.record({"154": "x", "153": "z"}, now=start + 12)
+    assert not t.local_only(now=start + 13)
+
+
+def test_a_written_dps_counts_again_after_the_echo_window():
+    t = _tracker()
+    start = LOCAL_ONLY_AFTER + 1
+    t.record({"6": 0}, now=start)
+    t.note_cloud_status(False, now=start)
+    t.note_write({"173": "y"}, now=start)
+    t.record({"173": "y"}, now=start + ECHO_WINDOW + 1)
+    assert not t.local_only(now=start + ECHO_WINDOW + 2)
 
 
 def test_generic_area_and_suction_recorded():

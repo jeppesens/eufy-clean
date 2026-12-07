@@ -14,6 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.robovac_mqtt.api.local_tuya import LocalTuyaClient
 from custom_components.robovac_mqtt.api.tuya_cloud import TuyaCloudError
+from custom_components.robovac_mqtt.button import RoboVacButton
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.offline import LOCAL_ONLY_AFTER
 from custom_components.robovac_mqtt.vacuum import RoboVacMQTTEntity
@@ -50,6 +51,13 @@ def _go_local_only(coord, now=1000.0):
 
 def _push(coord, dps):
     coord._handle_mqtt_message(json.dumps({"payload": {"data": dps}}).encode())
+
+
+def _wire(coord):
+    """Real command building, sent to a fake local Tuya socket."""
+    coord.client = MagicMock(spec=LocalTuyaClient)
+    coord.client.send_command = AsyncMock(return_value=None)
+    return coord.client.send_command
 
 
 def test_tracker_only_on_local_connections():
@@ -278,8 +286,7 @@ async def test_resume_while_local_only_sends_play_not_a_new_clean(coordinator):
 
 @pytest.mark.asyncio
 async def test_failed_send_records_no_intent(coordinator):
-    coordinator.async_send_command = AsyncMock(side_effect=HomeAssistantError("boom"))
-    coordinator.build_device_command = MagicMock(return_value={"cmd": "x"})
+    _wire(coordinator).side_effect = OSError("boom")
     with pytest.raises(HomeAssistantError):
         await RoboVacMQTTEntity(coordinator).async_return_to_base()
     assert coordinator.local_only_tracker.intent is None
@@ -302,6 +309,71 @@ async def test_whole_house_start_refused_while_local_only(coordinator):
         coordinator.async_send_command.assert_not_awaited()
         await vac.async_send_command("start_auto", {"force": True})
     coordinator.async_send_command.assert_awaited_once_with({"cmd": "start_auto"})
+
+
+@pytest.mark.asyncio
+async def test_start_cleaning_button_refused_while_local_only(coordinator):
+    coordinator.async_send_command = AsyncMock()
+    coordinator.build_device_command = MagicMock(
+        side_effect=lambda cmd, **_: {"cmd": cmd}
+    )
+    button = RoboVacButton(coordinator, "Start Cleaning", "_start_cleaning", "start_auto")
+    with patch(_CLOCK, return_value=1000.0):
+        _go_local_only(coordinator)
+        with pytest.raises(HomeAssistantError, match="lose the saved map"):
+            await button.async_press()
+    coordinator.async_send_command.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "activity"), [("pause", "paused"), ("return_to_base", "returning")]
+)
+async def test_pause_and_return_buttons_show_at_once_while_local_only(
+    coordinator, command, activity
+):
+    send = _wire(coordinator)
+    button = RoboVacButton(coordinator, command, f"_{command}", command)
+    with patch(_CLOCK, return_value=1000.0):
+        _go_local_only(coordinator)
+        await button.async_press()
+    send.assert_awaited_once()
+    assert coordinator.async_set_updated_data.call_args[0][0].activity == activity
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "params", "intent"),
+    [
+        ("start_auto", None, "cleaning"),
+        ("play", None, "cleaning"),
+        ("pause", None, "paused"),
+        ("stop", None, "idle"),
+        ("return_to_base", None, "returning"),
+        ("room_clean", {"room_ids": [1]}, "cleaning"),
+        ("go_dry", None, None),  # a station command (173): not a ModeCtrl
+    ],
+)
+async def test_intent_is_read_off_the_command_sent(coordinator, command, params, intent):
+    _wire(coordinator)
+    await RoboVacMQTTEntity(coordinator).async_send_command(command, params)
+    assert coordinator.local_only_tracker.intent == intent
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_play_pause_payload_records_no_intent(coordinator):
+    _wire(coordinator)
+    await coordinator.async_send_command({"152": "not base64 protobuf!"})
+    assert coordinator.local_only_tracker.intent is None
+
+
+@pytest.mark.asyncio
+async def test_sent_dps_are_noted_as_writes(coordinator):
+    coordinator.client = MagicMock(spec=LocalTuyaClient)
+    coordinator.client.send_command = AsyncMock()
+    with patch(_CLOCK, return_value=1000.0):
+        await coordinator.async_send_command({"154": "x"})
+    assert coordinator.local_only_tracker.written_at == {"154": 1000.0}
 
 
 @pytest.mark.asyncio

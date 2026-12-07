@@ -41,7 +41,8 @@ CLOUD_CHECK_MAX = 1800.0
 # Status DPS the robot only pushes while it has its cloud connection. Command DPS
 # (152 play/pause, 155 direction, 160 find, 162 language, 170 map edit) are left
 # out: their replies could be echoes of a write. Seen offline on an S1 Pro:
-# 6, 7, 8, 9, 10, 13, 40, 156, 158, 159, 161, 163.
+# 6, 7, 8, 9, 10, 13, 40, 156, 158, 159, 161, 163. HA also writes some of these
+# (settings and station commands); see ECHO_WINDOW.
 CLOUD_ONLY_DPS = frozenset(
     {
         "153",
@@ -63,6 +64,25 @@ CLOUD_ONLY_DPS = frozenset(
         "181",
     }
 )
+# A cloud-only DPS that HA itself wrote this recently is not proof the robot is
+# online: it could be the robot echoing the write. (Not seen on an S1 Pro: with
+# its cloud blocked, writes to 154 and 173 drew no reply at all.)
+ECHO_WINDOW = 30.0
+# What a ModeCtrl command (DPS 152) asks of the robot, by method name. The
+# coordinator reads it off every command it sends, so any path (services, buttons,
+# send_command) shows its effect straight away while local-only.
+METHOD_INTENT = {
+    "START_AUTO_CLEAN": "cleaning",
+    "START_SELECT_ROOMS_CLEAN": "cleaning",
+    "START_SELECT_ZONES_CLEAN": "cleaning",
+    "START_SPOT_CLEAN": "cleaning",
+    "START_GOTO_CLEAN": "cleaning",
+    "START_SCENE_CLEAN": "cleaning",
+    "RESUME_TASK": "cleaning",
+    "START_GOHOME": "returning",
+    "PAUSE_TASK": "paused",
+    "STOP_TASK": "idle",
+}
 # A cleaning-time tick within this window = a task is running.
 TICK_WINDOW = 150.0
 # After ticks stop (and the battery is not falling), assume the robot docked.
@@ -118,12 +138,22 @@ class LocalOnlyTracker:
     battery_at_stop: int | None = None
     intent: str | None = None
     intent_at: float = 0.0
+    written_at: dict[str, float] = field(default_factory=dict)
+
+    def note_write(self, dps: dict, now: float | None = None) -> None:
+        """Remember which DPS HA is writing, so an echo of them proves nothing."""
+        now = time.monotonic() if now is None else now
+        for key in dps:
+            self.written_at[str(key)] = now
 
     def record(self, dps: dict, now: float | None = None) -> None:
         """Feed every DPS message in."""
         now = time.monotonic() if now is None else now
         self.last_any = now
-        if CLOUD_ONLY_DPS.intersection(dps):
+        if any(
+            now - self.written_at.get(key, float("-inf")) > ECHO_WINDOW
+            for key in CLOUD_ONLY_DPS.intersection(dps)
+        ):
             self.last_cloud_dps = now
             self.cloud_online = True
         minutes = _int(dps.get("6"))

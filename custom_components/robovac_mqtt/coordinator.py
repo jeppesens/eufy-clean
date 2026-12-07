@@ -58,13 +58,16 @@ from .const import (
     DEFAULT_NOTIFY_MOBILE_SERVICE,
     DEFAULT_ROBOT_STYLE,
     DOMAIN,
+    DPS_MAP,
     WORK_STATE_REMOTE_CTRL,
     is_s1_pro,
 )
 from .errors import screen_error_code
 from .models import VacuumState
-from .offline import AWAY_FROM_DOCK_CM, LocalOnlyTracker
+from .offline import AWAY_FROM_DOCK_CM, METHOD_INTENT, LocalOnlyTracker
 from .p2p_map import P2PMapFeed
+from .proto.cloud.control_pb2 import ModeCtrlRequest
+from .utils import decode
 from .video_stream import RobotVideo
 
 _LOGGER = logging.getLogger(__name__)
@@ -1215,6 +1218,37 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             new_state, _ = self._apply_local_only(self.data, {})
             self.async_set_updated_data(new_state)
 
+    def refuse_offline_whole_house(self, command: str, force: bool = False) -> None:
+        """Block a whole-house start while the robot can't reach its cloud.
+
+        On an S1 Pro, whole-house starts while internet-blocked made it build a
+        fresh map for each job, and the saved map (rooms, names, zones) was gone
+        afterwards. Room and zone cleans are not affected. ``force`` overrides.
+        Every path that sends ``start_auto`` (vacuum.start, send_command, the
+        Start Cleaning button) calls this first.
+        """
+        if command != "start_auto" or force or not self.local_only:
+            return
+        raise HomeAssistantError(
+            f"{self.device_name} can't reach its cloud: a whole-house "
+            "start now may make it map from scratch and lose the saved map. Clean "
+            "rooms or zones instead, or use vacuum.send_command start_auto with "
+            "force: true."
+        )
+
+    def _note_sent_intent(self, command_dict: dict[str, Any]) -> None:
+        """After a ModeCtrl command has gone out, record what it asked for."""
+        value = command_dict.get(DPS_MAP["PLAY_PAUSE"])
+        if self.local_only_tracker is None or not isinstance(value, str):
+            return
+        try:
+            method = ModeCtrlRequest.Method.Name(decode(ModeCtrlRequest, value).method)
+        except Exception:  # noqa: BLE001 - not a ModeCtrl payload: nothing to record
+            return
+        intent = METHOD_INTENT.get(method)
+        if intent is not None:
+            self.note_intent(intent)
+
     async def async_send_command(
         self, command_dict: dict[str, Any], *, wait: bool = True
     ) -> None:
@@ -1235,7 +1269,10 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 await self.eufy_login.sendCloudCommand(self.device_id, command_dict)
             elif self.client:
                 if isinstance(self.client, LocalTuyaClient):
+                    if self.local_only_tracker is not None:
+                        self.local_only_tracker.note_write(command_dict)
                     await self.client.send_command(command_dict, wait=wait)
+                    self._note_sent_intent(command_dict)
                 else:
                     await self.client.send_command(command_dict)
             else:
