@@ -139,10 +139,11 @@ remote_drive:
 clean_zone:
   name: Clean zones
   description: >-
-    Clean one or more zones given in centimetres in the robot's map frame (the
-    frame of the map camera's robot and dock attributes). Each zone is a
-    rectangle [x0, y0, x1, y1] or a list of four [x, y] corners. For map-image
-    fractions use vacuum.send_command zone_clean instead.
+    Clean one or more zones given in centimetres in the robot's map frame: the
+    vacuum side of the map camera's calibration_points attribute, and on local
+    P2P robots also its robot and dock attributes. Each zone is a rectangle
+    [x0, y0, x1, y1] or a list of four [x, y] corners. For map-image fractions
+    use vacuum.send_command zone_clean instead.
   target:
     entity:
       domain: vacuum
@@ -178,8 +179,9 @@ clean_spot:
   name: Clean spot
   description: >-
     Clean a square round a point given in centimetres in the robot's map frame
-    (the frame of the map camera's robot and dock attributes). It is a zone clean
-    of one square, so it works wherever clean_zone does.
+    (as for clean_zone: the map camera's calibration_points, plus robot and dock
+    on local P2P robots). It is a zone clean of one square, so it works wherever
+    clean_zone does.
   target:
     entity:
       domain: vacuum

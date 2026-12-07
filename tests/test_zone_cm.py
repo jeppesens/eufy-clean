@@ -84,7 +84,7 @@ async def test_async_clean_zone_converts_cm_rects(coordinator):
 
 
 async def test_async_clean_zone_without_valid_zones_raises(coordinator):
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(HomeAssistantError, match="calibration_points"):
         await RoboVacMQTTEntity(coordinator).async_clean_zone([[1, 1, 1, 5]])
     coordinator.async_send_command.assert_not_awaited()
 

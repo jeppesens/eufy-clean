@@ -364,11 +364,19 @@ robot uses its current cleaning mode (vacuum / mop) and fan settings for the zon
 
 Floor-plan cards, scripts and automations usually know a real position rather than a
 fraction of the map image. Two services take coordinates in **centimetres in the robot's
-own map frame**: the frame of the map camera's `robot` and `dock` attributes and of its
-`calibration_points` (1 unit = 1 cm). Both are select-zones cleans for protobuf (novel)
+own map frame** (1 unit = 1 cm). Both are select-zones cleans for protobuf (novel)
 robots. They don't need the rendered map image, but the robot needs a saved map, and
 `map_id` defaults to the active map (pass `map_id` to `clean_zone` to override). The frame
 stays put when the map image re-renders, but a new map (re-mapping) starts a new frame.
+
+To find coordinates in that frame, read the map camera's attributes once a map has arrived:
+
+- **Every robot with a map camera** (MQTT and local P2P): `calibration_points`, three
+  pairs of a `vacuum` point (robot-frame cm) and its `map` pixel on the camera image. Map
+  cards that take calibration from the camera use them as they are. By hand, the pairs
+  give a linear scale and offset per axis; image y runs the opposite way to robot y.
+- **Local P2P robots only** (such as the S1 Pro): `robot` (the live pose) and `dock`,
+  already in robot-frame cm.
 
 ```yaml
 # clean one or more rectangles [x0, y0, x1, y1] (or four [x, y] corners each)

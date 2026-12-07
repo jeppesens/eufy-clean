@@ -570,7 +570,8 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         if not quads_cm:
             raise HomeAssistantError(
                 f"{what}: no valid zones; give [x0, y0, x1, y1] or four [x, y] corners "
-                "in centimetres (the map camera's robot/dock frame), within "
+                "in centimetres in the robot's map frame (the map camera's "
+                "calibration_points, or robot/dock on local P2P robots), within "
                 f"{ZONE_CM_LIMIT} cm and not zero-area"
             )
         command = self.coordinator.build_device_command(
