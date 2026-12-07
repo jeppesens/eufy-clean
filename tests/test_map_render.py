@@ -163,8 +163,16 @@ def test_label_font_has_accented_letters():
     """Room names in Spanish/French/German need glyphs outside plain ASCII."""
     font = map_render._font(24)
     missing = _glyph(font, "\U0010ffff")  # the font's missing-glyph box
-    for char in "áéíóúüñÁÉÍÓÚÜÑ¿¡çêöß":
+    for char in "áéíóúüñÁÉÍÓÚÜÑ¿¡çêößșțȘȚ":
         assert _glyph(font, char) != missing, char
+
+
+def test_label_font_draws_a_box_for_characters_it_lacks():
+    """Characters outside the subset show the .notdef box instead of nothing."""
+    font = map_render._font(24)
+    blank = Image.new("L", (48, 48), 0).tobytes()
+    for char in "Ж中":
+        assert _glyph(font, char) != blank, char
 
 
 def test_label_font_falls_back_when_the_bundled_font_is_missing(monkeypatch, tmp_path):

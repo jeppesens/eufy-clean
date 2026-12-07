@@ -250,6 +250,12 @@ def _room_label_anchors(md: MapData) -> dict[int, tuple[float, float]]:
 # (SIL OFL, see api/fonts/OFL.txt) and keep the built-in font as a fallback.
 # Fonts are not cached: renders run in executor threads and FreeType faces are not
 # thread-safe.
+# Built from google/fonts ofl/notosans/NotoSans[wdth,wght].ttf (v2.015) with:
+#   fonttools varLib.instancer NotoSans[wdth,wght].ttf wght=500 wdth=100 -o m.ttf
+#   pyftsubset m.ttf --unicodes=U+0020-007E,U+00A0-017F,U+0218-021B,U+2013-2014,\
+#     U+2018-2019,U+201C-201D,U+2026 --layout-features=kern \
+#     --name-IDs=0,1,2,3,4,5,6 --notdef-outline
+# --notdef-outline keeps the missing-glyph box for characters outside the subset.
 _FONT_PATH = Path(__file__).parent / "fonts" / "NotoSans-Medium-latin.ttf"
 
 
