@@ -69,6 +69,8 @@ _LOGGER = logging.getLogger(__name__)
 _CLOUD_POLL_INTERVAL = timedelta(seconds=30)
 _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
+# Each pose signal writes the map camera's state, and every write is a recorder row.
+_POSE_SIGNAL_INTERVAL = 2.0
 
 
 def _px_dist(a: tuple[int, int], b: tuple[int, int]) -> float:
@@ -165,6 +167,14 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._map_data_chan_id: int | None = None
         self._map_data: MapData | None = None
         self._robot_pixel: tuple[int, int] | None = None
+        # MQTT pose stream in world cm and centiradians; the dock as (x_cm, y_cm, map_id).
+        self._stream_pose: tuple[int, int, int] | None = None
+        # What the map camera shows; map renders and coordinator updates also write the
+        # camera, so they must not carry newer poses past the throttle.
+        self._published_pose: tuple[int, int, int] | None = None
+        self._dock_pose: tuple[int, int, int] | None = None
+        self._last_pose_signal: float = 0.0
+        self._pose_signal_cancel: CALLBACK_TYPE | None = None
         self._current_room: tuple[int | None, str | None] = (None, None)
         self._robot_trail: list[tuple[int, int]] = []
         self._dock_pixel: tuple[int, int] | None = None
@@ -516,6 +526,10 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 prev_activity = self.data.activity
                 new_state, changes = self._parse_dps(dps)
 
+                if new_state.map_id != self.data.map_id:
+                    # The last pose is in the old map's frame and must not become this map's dock.
+                    self._set_stream_pose(None)
+
                 if "error_code" in changes:
                     if new_state.error_code != 0:
                         self._notify_error(new_state.error_code, new_state.error_message)
@@ -618,6 +632,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self._remember_map_id(new_state.map_id)
 
                 self.async_set_updated_data(state_to_publish)
+                self._capture_dock_pose()
 
                 # Re-render now that self.data reflects the new activity/dock state.
                 if _rerender_after_update:
@@ -692,8 +707,11 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                         if now - self._last_robot_render >= 2.0 and self._map_data is not None:
                             self._last_robot_render = now
                             self._rerender_map()
+                    self._set_stream_pose(pose)
+                    self._capture_dock_pose()
                 else:
                     self._robot_pixel = None
+                    self._set_stream_pose(None)
                     self._update_current_room()
             return
 
@@ -733,6 +751,69 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
         self._map_data = map_data
         self._rerender_map()
+
+    def stream_pose(self) -> tuple[int, int, int] | None:
+        """Robot pose from the MQTT stream as last signalled: world cm and theta in centiradians."""
+        return self._published_pose
+
+    def stream_dock(self) -> tuple[int, int] | None:
+        """Dock in world centimetres, where the robot was last seen at the station on this map."""
+        if self._dock_pose is None or self._dock_pose[2] != self.data.map_id:
+            return None
+        return self._dock_pose[0], self._dock_pose[1]
+
+    @callback
+    def _set_stream_pose(self, pose: tuple[int, int, int] | None) -> None:
+        """Keep the latest pose and tell the map camera: at once when the pose appears
+        or goes, otherwise at most every _POSE_SIGNAL_INTERVAL with the latest pose."""
+        if pose == self._stream_pose:
+            return
+        appeared_or_gone = (pose is None) != (self._stream_pose is None)
+        self._stream_pose = pose
+        if appeared_or_gone:
+            self._signal_robot_moved()
+            return
+        if self._pose_signal_cancel is not None:
+            return
+        wait = _POSE_SIGNAL_INTERVAL - (time.monotonic() - self._last_pose_signal)
+        if wait <= 0:
+            self._signal_robot_moved()
+            return
+
+        @callback
+        def _fire(_now: Any) -> None:
+            self._pose_signal_cancel = None
+            self._signal_robot_moved()
+
+        self._pose_signal_cancel = async_call_later(self.hass, wait, _fire)
+
+    @callback
+    def _signal_robot_moved(self) -> None:
+        """Hand the latest pose to the map camera; a pending signal is then moot."""
+        self._published_pose = self._stream_pose
+        self._last_pose_signal = time.monotonic()
+        if self._pose_signal_cancel is not None:
+            self._pose_signal_cancel()
+            self._pose_signal_cancel = None
+        async_dispatcher_send(self.hass, f"{DOMAIN}_{self.device_id}_robot_moved")
+
+    @callback
+    def _capture_dock_pose(self) -> None:
+        """Remember the pose at the station as this map's dock.
+
+        Only while docked or charging: "idle" also covers a clean paused mid-room.
+        """
+        state = self.data
+        if self._stream_pose is None or not state.map_id:
+            return
+        if state.activity != "docked" and not state.charging:
+            return
+        dock = (self._stream_pose[0], self._stream_pose[1], state.map_id)
+        if dock != self._dock_pose:
+            self._dock_pose = dock
+            _LOGGER.debug("Dock pose captured at %s for %s", dock, self.device_name)
+            self._last_map_save = 0.0
+            self.hass.async_create_task(self._async_save_map_image())
 
     def calibration_points(self) -> list[dict[str, dict[str, float]]] | None:
         """Three world-cm <-> image-pixel pairs for the current map image.
@@ -1014,6 +1095,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if self._segment_update_cancel:
             self._segment_update_cancel()
             self._segment_update_cancel = None
+        if self._pose_signal_cancel:
+            self._pose_signal_cancel()
+            self._pose_signal_cancel = None
         self._clear_error_notification()
 
     @callback
@@ -1179,6 +1263,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 )
             if dp := data.get("dock_pixel"):
                 self._dock_pixel = tuple(dp)
+            if dock_pose := data.get("dock_pose"):
+                self._dock_pose = tuple(dock_pose)
             if (p2p := data.get("p2p")) and self.p2p is None and self.connection_type == "local":
                 self._restore_p2p = p2p
             if md_raw := data.get("map_data"):
@@ -1217,6 +1303,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         data["robot_trail"] = list(self._robot_trail)
         if self._dock_pixel is not None:
             data["dock_pixel"] = list(self._dock_pixel)
+        if self._dock_pose is not None:
+            data["dock_pose"] = list(self._dock_pose)
         if self.p2p is not None and self.p2p.state.has_map:
             data["p2p"] = self.p2p.dump()
         if self._map_data is not None:
