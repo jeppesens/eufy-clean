@@ -27,6 +27,7 @@ from __future__ import annotations
 import io
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PIL import Image, ImageDraw, ImageFont
@@ -244,7 +245,26 @@ def _room_label_anchors(md: MapData) -> dict[int, tuple[float, float]]:
     return anchors
 
 
+# Pillow's built-in font only covers basic ASCII, so room names such as "Baño" or
+# "Küche" drew a missing-glyph box. Use a bundled Latin subset of Noto Sans
+# (SIL OFL, see api/fonts/OFL.txt) and keep the built-in font as a fallback.
+# Fonts are not cached: renders run in executor threads and FreeType faces are not
+# thread-safe.
+# Built from google/fonts ofl/notosans/NotoSans[wdth,wght].ttf (v2.015) with:
+#   fonttools varLib.instancer NotoSans[wdth,wght].ttf wght=500 wdth=100 -o m.ttf
+#   pyftsubset m.ttf --unicodes=U+0020-007E,U+00A0-017F,U+0218-021B,U+1E9E,\
+#     U+2013-2014,U+2018-201A,U+201C-201E,U+2022,U+2026,U+2039-203A,U+20AC,\
+#     U+2122 --layout-features=kern \
+#     --name-IDs=0,1,2,3,4,5,6 --notdef-outline
+# --notdef-outline keeps the missing-glyph box for characters outside the subset.
+_FONT_PATH = Path(__file__).parent / "fonts" / "NotoSans-Medium-latin.ttf"
+
+
 def _font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    try:
+        return ImageFont.truetype(str(_FONT_PATH), size)
+    except OSError:  # font file missing or no FreeType
+        pass
     try:
         return ImageFont.load_default(size=size)
     except (TypeError, OSError):  # Pillow < 10.1 or no FreeType
