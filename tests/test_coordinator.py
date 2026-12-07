@@ -9,13 +9,18 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from PIL import Image
 
+from custom_components.robovac_mqtt.api.commands import build_command
+from custom_components.robovac_mqtt.api.local_tuya import LocalTuyaClient
 from custom_components.robovac_mqtt.api.map_render import render_map
 from custom_components.robovac_mqtt.api.map_stream import MapData
 from custom_components.robovac_mqtt.const import DPS_MAP, WORK_STATE_REMOTE_CTRL
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
-from custom_components.robovac_mqtt.proto.cloud.control_pb2 import ModeCtrlRequest
-from custom_components.robovac_mqtt.utils import decode
+from custom_components.robovac_mqtt.proto.cloud.control_pb2 import (
+    ModeCtrlRequest,
+    ModeCtrlResponse,
+)
+from custom_components.robovac_mqtt.utils import decode, encode_message
 
 # pylint: disable=redefined-outer-name
 
@@ -417,6 +422,71 @@ async def test_async_send_command_wraps_exception_in_ha_error(mock_hass, mock_lo
 
     with pytest.raises(HomeAssistantError, match="Failed to send command"):
         await coordinator.async_send_command({"some": "cmd"})
+
+
+def _local_coordinator_replying(reply):
+    """An S1 Pro on local Tuya whose writes are answered with ``reply``."""
+    login = MagicMock(openudid="udid", tuya_client=None)
+    info = {"deviceId": "d" * 22, "deviceModel": "T2080A", "deviceName": "S1 Pro"}
+    coordinator = EufyCleanCoordinator(MagicMock(), login, info)
+    client = MagicMock(spec=LocalTuyaClient)
+    client.send_command = AsyncMock(return_value=reply)
+    coordinator.client = client
+    return coordinator
+
+
+def _refused(method):
+    """The robot's ModeCtrl reply refusing ``method``."""
+    return {
+        DPS_MAP["PLAY_PAUSE"]: encode_message(
+            ModeCtrlResponse(method=method, result=ModeCtrlResponse.FAILED)
+        )
+    }
+
+
+ROOM_CLEAN = build_command("room_clean", room_ids=[1], map_id=1)
+ROOM_CLEAN_REFUSED = _refused(ModeCtrlRequest.START_SELECT_ROOMS_CLEAN)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_clean_fails_the_service_call():
+    coordinator = _local_coordinator_replying(ROOM_CLEAN_REFUSED)
+    with pytest.raises(HomeAssistantError, match="rejected START_SELECT_ROOMS_CLEAN"):
+        await coordinator.async_send_command(ROOM_CLEAN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["stop", "pause", "play", "return_to_base"])
+async def test_a_refused_stop_pause_or_return_does_not_raise(command):
+    """A 'stop, then return' script must not abort on a docked robot."""
+    sent = build_command(command)
+    method = decode(ModeCtrlRequest, sent[DPS_MAP["PLAY_PAUSE"]]).method
+    await _local_coordinator_replying(_refused(method)).async_send_command(sent)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_for_another_command_is_not_blamed_on_this_one():
+    late = _refused(ModeCtrlRequest.START_SELECT_ZONES_CLEAN)
+    await _local_coordinator_replying(late).async_send_command(ROOM_CLEAN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "reply"),
+    [
+        (build_command("start_auto"), {DPS_MAP["PLAY_PAUSE"]: encode_message(ModeCtrlResponse())}),
+        (build_command("start_auto"), None),
+        ({"154": "settings"}, ROOM_CLEAN_REFUSED),  # not a ModeCtrl send
+    ],
+)
+async def test_other_replies_pass(command, reply):
+    await _local_coordinator_replying(reply).async_send_command(command)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_sent_command_is_never_blamed():
+    coordinator = _local_coordinator_replying(ROOM_CLEAN_REFUSED)
+    await coordinator.async_send_command({DPS_MAP["PLAY_PAUSE"]: "%%%"})
 
 
 # ── Cloud/Legacy coordinator tests ─────────────────────────────────

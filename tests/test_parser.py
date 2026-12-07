@@ -1,14 +1,17 @@
 """Unit tests for api/parser.py: work status mapping, cleaning parameters,
 room name parsing, deduplication, and related const lookups."""
 
+import logging
 from unittest.mock import MagicMock, patch
 
+from custom_components.robovac_mqtt.api.commands import build_command
 from custom_components.robovac_mqtt.api.parser import (
     _deduplicate_room_names,
     _map_task_status,
     _map_work_status,
     _parse_map_data,
     _process_cleaning_parameters,
+    rejected_mode_ctrl,
     update_state,
 )
 from custom_components.robovac_mqtt.const import DPS_MAP, WORK_MODE_NAMES
@@ -19,6 +22,7 @@ from custom_components.robovac_mqtt.proto.cloud.clean_statistics_pb2 import (
 )
 from custom_components.robovac_mqtt.proto.cloud.common_pb2 import Numerical
 from custom_components.robovac_mqtt.proto.cloud.consumable_pb2 import ConsumableResponse
+from custom_components.robovac_mqtt.proto.cloud.control_pb2 import ModeCtrlResponse
 from custom_components.robovac_mqtt.proto.cloud.error_code_pb2 import ErrorCode
 from custom_components.robovac_mqtt.proto.cloud.language_pb2 import LanguageResponse
 from custom_components.robovac_mqtt.proto.cloud.station_pb2 import StationResponse
@@ -871,3 +875,42 @@ def _error_payload(**fields) -> str:
 def test_a_newly_raised_fault_is_reported():
     _, changes = update_state(VacuumState(), {DPS_MAP["ERROR_CODE"]: _error_payload(new_error=[75])})
     assert changes["error_code"] == 75
+
+
+# ModeCtrl replies (DPS 152)
+# Real replies from an S1 Pro (T2080A): room clean refused, auto clean accepted.
+ROOM_CLEAN_FAILED = "BAgBGAE="
+AUTO_CLEAN_OK = "AA=="
+
+
+def test_rejected_mode_ctrl():
+    assert rejected_mode_ctrl(ROOM_CLEAN_FAILED) == (1, "START_SELECT_ROOMS_CLEAN")
+    assert rejected_mode_ctrl(AUTO_CLEAN_OK) is None
+    assert rejected_mode_ctrl("not base64!") is None
+    # a method outside the enum still names itself
+    unknown = encode_message(
+        ModeCtrlResponse(method=11, result=ModeCtrlResponse.FAILED)
+    )
+    assert rejected_mode_ctrl(unknown) == (11, "method 11")
+
+
+def test_request_echoes_never_read_as_refusals():
+    play_pause = DPS_MAP["PLAY_PAUSE"]
+    for command in ("start_auto", "pause", "stop", "return_to_base", "play"):
+        assert rejected_mode_ctrl(build_command(command)[play_pause]) is None
+    room = build_command("room_clean", room_ids=[1], map_id=1)[play_pause]
+    assert rejected_mode_ctrl(room) is None
+
+
+def test_parser_warns_on_a_refused_command(caplog):
+    with caplog.at_level(logging.WARNING):
+        update_state(VacuumState(), {DPS_MAP["PLAY_PAUSE"]: ROOM_CLEAN_FAILED})
+    assert "rejected START_SELECT_ROOMS_CLEAN" in caplog.text
+
+
+def test_parser_quiet_on_an_accepted_command(caplog):
+    with caplog.at_level(logging.WARNING):
+        update_state(VacuumState(), {DPS_MAP["PLAY_PAUSE"]: AUTO_CLEAN_OK})
+        # pause echo, no params
+        update_state(VacuumState(), {DPS_MAP["PLAY_PAUSE"]: "AggN"})
+    assert "rejected" not in caplog.text
