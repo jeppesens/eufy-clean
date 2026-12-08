@@ -270,6 +270,10 @@ async def test_novel_coordinator_creates_all_sensors():
     ]:
         assert f"novel_dev_{suffix}" in entity_ids
 
+    # Only models with these parts in MODEL_ACCESSORY_MAX_LIFE get their sensors.
+    assert "novel_dev_dustbag_remaining" not in entity_ids
+    assert "novel_dev_dirty_waterfilter_remaining" not in entity_ids
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("receives_map", "expected"), [(False, 26), (True, 28)])
