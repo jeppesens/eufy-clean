@@ -130,7 +130,7 @@ After switching maps, the position can remain in the previous coordinate frame
 until the robot moves and re-localizes.
 
 ### Accessory Reset Buttons
-Dedicated reset buttons for each consumable (filter, side brush, rolling brush, sensors, mop, cleaning tray).
+Dedicated reset buttons for the accessories with a life remaining sensor: filter and brushes; sensors, mop, cleaning tray and dust bag on models whose lifespan table lists them. The sewage tank filter has no reset button yet.
 
 > [!NOTE]
 > The Eufy app shows a "Replace" tab (replacement life) and a "Maintain" tab (cleaning intervals). With the default lifespans and the Omni E35's, **Sensor Remaining** and **Cleaning Tray Remaining** follow the Maintain tab and the other accessory sensors follow Replace, so the app's other Maintain values (e.g. cleaning the brushes or filter) aren't exposed. The S1 Pro's lifespans come from its app accessory table and are mostly cleaning intervals; its Filter Remaining, for example, counts down a 60 h filter-cleaning interval. All are computed from the robot's own usage counters.
