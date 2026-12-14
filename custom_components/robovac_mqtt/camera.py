@@ -142,6 +142,12 @@ class EufyMapCamera(CoordinatorEntity[EufyCleanCoordinator], Camera):
     ) -> bytes | None:
         return self.coordinator.map_image
 
+    async def async_update(self) -> None:
+        """Force a full Tuya Cloud map refresh on homeassistant.update_entity."""
+        if self.coordinator.uses_tuya_cloud_map:
+            await self.coordinator._async_refresh_tuya_cloud_map(force=True)
+        await super().async_update()
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(

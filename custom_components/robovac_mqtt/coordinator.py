@@ -75,7 +75,7 @@ _LOGGER = logging.getLogger(__name__)
 _CLOUD_POLL_INTERVAL = timedelta(seconds=30)
 _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
-_TUYA_CLOUD_MAP_IDLE_INTERVAL = 300.0
+_TUYA_CLOUD_MAP_IDLE_INTERVAL = 3600.0
 _TUYA_CLOUD_POSE_POLL_INTERVAL = 5.0
 
 
