@@ -21,10 +21,12 @@ from custom_components.robovac_mqtt.api.tuya_map import (
     fetch_tuya_cloud_map,
     fetch_tuya_cloud_pose,
 )
-from custom_components.robovac_mqtt.const import TUYA_PRODUCT_MODELS, uses_tuya_cloud_map
+from custom_components.robovac_mqtt.const import (
+    TUYA_PRODUCT_MODELS,
+    uses_tuya_cloud_map,
+)
 from custom_components.robovac_mqtt.proto.cloud import common_pb2, stream_pb2
 from custom_components.robovac_mqtt.utils import encode_varint
-
 
 # ---------------------------------------------------------------------------
 # Synthetic fixture builders

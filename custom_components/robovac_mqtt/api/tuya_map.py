@@ -10,7 +10,6 @@ HTTPS (``tuya.m.device.media.detail`` v3.0) using varint-framed
 from __future__ import annotations
 
 import asyncio
-import gzip
 import logging
 import struct
 import zlib
@@ -49,6 +48,7 @@ _OPTIONAL_CHANNELS = (
 
 _SC_ANKER_MAP_HEADER_SIZE = 84
 _SC_ANKER_ROOM_HEADER_SIZE = 8
+_MAX_DECOMPRESSED_BYTES = MAX_MAP_PIXELS + 4096
 
 # Encoded room_pixels bytes matching map_render._outline_palette (rid << 2 | kind)
 _OUTLINE_UNKNOWN = 60 << 2  # kind=0 (transparent)
@@ -83,6 +83,8 @@ def _strip_varint_frame(raw: bytes) -> bytes:
 
 def _decompress_lz4(payload: bytes, expected_size: int) -> bytes:
     if expected_size and len(payload) != expected_size:
+        if expected_size < 0 or expected_size > _MAX_DECOMPRESSED_BYTES:
+            raise ValueError(f"Unreasonable LZ4 expected_size: {expected_size}")
         return _lz4_block_decompress(payload, expected_size)
     return payload
 
@@ -90,9 +92,17 @@ def _decompress_lz4(payload: bytes, expected_size: int) -> bytes:
 def _decompress_zlib_or_gzip(raw: bytes) -> bytes:
     if len(raw) >= 2:
         if raw[:2] == b"\x1f\x8b":
-            return gzip.decompress(raw)
+            decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            out = decomp.decompress(raw, _MAX_DECOMPRESSED_BYTES + 1)
+            if len(out) > _MAX_DECOMPRESSED_BYTES or decomp.unconsumed_tail:
+                raise ValueError("Gzip payload exceeds maximum map size")
+            return out
         if raw[0] == 0x78 and raw[1] in (0x01, 0x5E, 0x9C, 0xDA):
-            return zlib.decompress(raw)
+            decomp = zlib.decompressobj()
+            out = decomp.decompress(raw, _MAX_DECOMPRESSED_BYTES + 1)
+            if len(out) > _MAX_DECOMPRESSED_BYTES or decomp.unconsumed_tail:
+                raise ValueError("Zlib payload exceeds maximum map size")
+            return out
     return raw
 
 
@@ -202,13 +212,13 @@ def decode_sc_anker_map(
     # SCAnkerMap is already Y-up (row 0 = minY), matching MapData / render_map.
     for y in range(crop_h):
         src_y = y0 + y
-        if not (0 <= src_y < size_y):
+        if src_y < 0 or src_y >= size_y:
             continue
         src_row = src_y * size_x
         dst_row = y * crop_w
         for x in range(crop_w):
             src_x = x0 + x
-            if not (0 <= src_x < size_x):
+            if src_x < 0 or src_x >= size_x:
                 continue
             src_idx = src_row + src_x
             if src_idx >= map_data_len:
@@ -243,7 +253,7 @@ def decode_sc_anker_map(
         draw = ImageDraw.Draw(mask_img)
         for raw_rid, points in room_chains:
             rid = (raw_rid - 9) if raw_rid >= 10 else raw_rid
-            if not (0 <= rid <= MAX_ROOM_ID):
+            if rid < 0 or rid > MAX_ROOM_ID:
                 continue
             seen_rooms.add(rid)
             poly = [(px - x0, py - y0) for px, py in points]

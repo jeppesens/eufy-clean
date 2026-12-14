@@ -280,7 +280,7 @@ class TuyaCloudClient:
         """
         start = "0"
         hex_parts: list[str] = []
-        while True:
+        for _ in range(32):
             result = await self.request(
                 "tuya.m.device.media.detail",
                 data={
