@@ -1,0 +1,343 @@
+"""Unit tests for api/tuya_map.py: Tuya Cloud T2278 SCAnkerMap/SCAnkerRoom decoding."""
+
+from __future__ import annotations
+
+import struct
+import zlib
+
+import pytest
+
+from custom_components.robovac_mqtt.api.map_render import render_map
+from custom_components.robovac_mqtt.api.tuya_map import (
+    TUYA_MAP_CHANNEL_DYNAMIC_DATA,
+    TUYA_MAP_CHANNEL_MAP,
+    TUYA_MAP_CHANNEL_RESTRICTED_ZONE,
+    TUYA_MAP_CHANNEL_ROOM_OUTLINE,
+    TUYA_MAP_CHANNEL_ROOM_PARAMS,
+    decode_sc_anker_map,
+    decode_sc_anker_room,
+    decode_tuya_cloud_map,
+    fetch_tuya_cloud_map,
+)
+from custom_components.robovac_mqtt.const import TUYA_PRODUCT_MODELS, uses_tuya_cloud_map
+from custom_components.robovac_mqtt.proto.cloud import common_pb2, stream_pb2
+from custom_components.robovac_mqtt.utils import encode_varint
+
+
+# ---------------------------------------------------------------------------
+# Synthetic fixture builders
+# ---------------------------------------------------------------------------
+
+
+def _lz4_compress_literals_only(raw: bytes) -> bytes:
+    """Minimal valid raw LZ4 block encoder (literals only) for synthetic tests."""
+    if not raw:
+        return b""
+    n = len(raw)
+    out = bytearray()
+    if n < 15:
+        out.append(n << 4)
+    else:
+        out.append(0xF0)
+        rem = n - 15
+        while rem >= 255:
+            out.append(255)
+            rem -= 255
+        out.append(rem)
+    out.extend(raw)
+    return bytes(out)
+
+
+def _frame_proto(msg) -> bytes:
+    body = msg.SerializeToString()
+    return encode_varint(len(body)) + body
+
+
+def _build_sc_anker_map_bytes(
+    *,
+    size_x: int = 40,
+    size_y: int = 30,
+    v_min_x: int = 10,
+    v_max_x: int = 29,
+    v_min_y: int = 8,
+    v_max_y: int = 21,
+    map_head_id: int = 1,
+    compress: bool = True,
+) -> bytes:
+    """Build a synthetic 84-byte SCAnkerMap header + signed int8 occupancy grid."""
+    grid = bytearray(size_x * size_y)  # 0 = unknown
+    for y in range(v_min_y, v_max_y + 1):
+        for x in range(v_min_x, v_max_x + 1):
+            idx = y * size_x + x
+            if x in (v_min_x, v_max_x) or y in (v_min_y, v_max_y):
+                # Wall (-128 as unsigned byte = 0x80)
+                grid[idx] = 0x80
+            else:
+                # Free floor (127)
+                grid[idx] = 127
+
+    header = struct.pack(
+        "<15i5fi",
+        1700000000,  # taskBeginDate
+        1700000100,  # mapUploadDate
+        1,  # mapValid
+        0,  # radian
+        0,  # force
+        0,  # cleanPath
+        v_min_x,
+        v_max_x,
+        v_min_y,
+        v_max_y,
+        2021041401,  # mapVersion
+        0,  # mapValueType
+        map_head_id,
+        size_x,
+        size_y,
+        -1.0,  # minX (m)
+        -0.75,  # minY (m)
+        1.0,  # maxX (m)
+        0.75,  # maxY (m)
+        0.05,  # resolution (m/px)
+        len(grid),
+    )
+    payload = header + bytes(grid)
+    return zlib.compress(payload) if compress else payload
+
+
+def _build_sc_anker_room_bytes(
+    chains: list[tuple[int, list[tuple[int, int]]]],
+    *,
+    compress: bool = True,
+) -> bytes:
+    """Build a synthetic SCAnkerRoom polygon payload."""
+    parts = [struct.pack("<ii", 1700000100, len(chains))]
+    for room_id, points in chains:
+        parts.append(struct.pack("<ii", room_id, len(points)))
+        for px, py in points:
+            parts.append(struct.pack("<iii", px, py, 0))
+    payload = b"".join(parts)
+    return zlib.compress(payload) if compress else payload
+
+
+def _build_full_tuya_channels() -> dict[int, bytes]:
+    """Build synthetic T2278 channels 2, 4, 5, 6, 7."""
+    # Crop box: x0=5, x1=34 (w=29), y0=3, y1=26 (h=23)
+    sc_map_zlib = _build_sc_anker_map_bytes()
+    ch2_msg = stream_pb2.Map(
+        id=1,
+        pixels=_lz4_compress_literals_only(sc_map_zlib),
+        pixel_size=len(sc_map_zlib),
+        info=stream_pb2.MapInfo(
+            width=29,
+            height=23,
+            resolution=5,
+            origin=common_pb2.Point(x=-75, y=-60),
+            docks=[common_pb2.Pose(x=0, y=0, theta=0)],
+        ),
+        name="Main Floor",
+    )
+
+    # Two room polygons: raw roomId 10 -> id 1 (left half), raw roomId 11 -> id 2 (right half)
+    sc_room_zlib = _build_sc_anker_room_bytes(
+        [
+            (10, [(11, 9), (19, 9), (19, 20), (11, 20)]),
+            (11, [(20, 9), (28, 9), (28, 20), (20, 20)]),
+        ]
+    )
+    ch4_msg = stream_pb2.RoomOutline(
+        map_id=1,
+        width=29,
+        height=23,
+        resolution=5,
+        origin=common_pb2.Point(x=-75, y=-60),
+        pixels=_lz4_compress_literals_only(sc_room_zlib),
+        pixel_size=len(sc_room_zlib),
+    )
+
+    ch5_msg = stream_pb2.RoomParams(
+        map_id=1,
+        rooms=[
+            stream_pb2.RoomParams.Room(id=1, name="Living Room"),
+            stream_pb2.RoomParams.Room(id=2, name="Kitchen"),
+        ],
+    )
+
+    ch6_msg = stream_pb2.RestrictedZone(
+        map_id=1,
+        virtual_walls=[
+            common_pb2.Line(
+                p0=common_pb2.Point(x=-20, y=-10),
+                p1=common_pb2.Point(x=20, y=-10),
+            )
+        ],
+        forbidden_zones=[
+            common_pb2.Quadrangle(
+                p0=common_pb2.Point(x=-10, y=0),
+                p1=common_pb2.Point(x=10, y=0),
+                p2=common_pb2.Point(x=10, y=15),
+                p3=common_pb2.Point(x=-10, y=15),
+            )
+        ],
+        ban_mop_zones=[
+            common_pb2.Quadrangle(
+                p0=common_pb2.Point(x=15, y=0),
+                p1=common_pb2.Point(x=25, y=0),
+                p2=common_pb2.Point(x=25, y=10),
+                p3=common_pb2.Point(x=15, y=10),
+            )
+        ],
+    )
+
+    ch7_msg = stream_pb2.DynamicData(
+        cur_pose=common_pb2.Pose(x=5, y=10, theta=157),
+    )
+
+    return {
+        TUYA_MAP_CHANNEL_MAP: _frame_proto(ch2_msg),
+        TUYA_MAP_CHANNEL_ROOM_OUTLINE: _frame_proto(ch4_msg),
+        TUYA_MAP_CHANNEL_ROOM_PARAMS: _frame_proto(ch5_msg),
+        TUYA_MAP_CHANNEL_RESTRICTED_ZONE: _frame_proto(ch6_msg),
+        TUYA_MAP_CHANNEL_DYNAMIC_DATA: _frame_proto(ch7_msg),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Constants & model helpers
+# ---------------------------------------------------------------------------
+
+
+def test_t2278_product_model_and_cloud_map_helper():
+    """T2278 productId is registered and flagged for Tuya Cloud map fetching."""
+    assert TUYA_PRODUCT_MODELS["vbny2iyaapm4wtfx"] == "T2278"
+    assert uses_tuya_cloud_map("T2278") is True
+    assert uses_tuya_cloud_map("t2278") is True
+    assert uses_tuya_cloud_map("T2080A") is False
+    assert uses_tuya_cloud_map(None) is False
+
+
+# ---------------------------------------------------------------------------
+# SCAnkerRoom / SCAnkerMap low-level decoders
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("compress", [True, False])
+def test_decode_sc_anker_room_valid(compress):
+    raw = _build_sc_anker_room_bytes(
+        [(10, [(1, 2), (3, 4), (5, 6)])], compress=compress
+    )
+    chains = decode_sc_anker_room(raw)
+    assert chains == [(10, [(1, 2), (3, 4), (5, 6)])]
+
+
+def test_decode_sc_anker_room_truncated():
+    with pytest.raises(ValueError, match="too short"):
+        decode_sc_anker_room(b"\x00\x01\x02")
+
+
+def test_decode_sc_anker_map_crops_and_rasterizes_rooms():
+    raw_map = _build_sc_anker_map_bytes()
+    chains = [
+        (10, [(11, 9), (19, 9), (19, 20), (11, 20)]),
+        (11, [(20, 9), (28, 9), (28, 20), (20, 20)]),
+    ]
+    md, head_id = decode_sc_anker_map(
+        raw_map,
+        room_chains=chains,
+        room_names={1: "Living Room", 2: "Kitchen"},
+    )
+    assert head_id == 1
+    assert (md.width, md.height) == (29, 23)
+    assert md.resolution == 5
+    assert md.room_names == {1: "Living Room", 2: "Kitchen"}
+    assert md.room_pixels is not None
+    assert len(md.room_pixels) == 29 * 23
+
+    # Verify a point inside Room 1 (full grid (15, 15) -> cropped (10, 12))
+    cell_r1 = md.room_pixels[12 * md.width + 10]
+    assert cell_r1 >> 2 == 1
+    assert cell_r1 & 3 == 2
+
+    # Verify a point inside Room 2 (full grid (24, 15) -> cropped (19, 12))
+    cell_r2 = md.room_pixels[12 * md.width + 19]
+    assert cell_r2 >> 2 == 2
+    assert cell_r2 & 3 == 2
+
+    # Verify wall pixel (full grid (10, 15) -> cropped (5, 12)) is NOT overwritten by room polygon
+    cell_wall = md.room_pixels[12 * md.width + 5]
+    assert cell_wall & 3 == 1
+
+
+# ---------------------------------------------------------------------------
+# Full multi-channel Tuya Cloud map pipeline
+# ---------------------------------------------------------------------------
+
+
+def test_decode_tuya_cloud_map_full_pipeline_and_render():
+    channels = _build_full_tuya_channels()
+    snap = decode_tuya_cloud_map(channels)
+    assert snap is not None
+    assert snap.map_id == 1
+    assert snap.map_name == "Main Floor"
+    assert snap.docks == [(0, 0, 0)]
+    assert snap.pose == (5, 10, 157)
+    assert [r["name"] for r in snap.rooms] == ["Living Room", "Kitchen"]
+
+    md = snap.map_data
+    assert (md.width, md.height) == (29, 23)
+    assert (md.origin_x, md.origin_y) == (-75, -60)
+    assert len(md.virtual_walls) == 1
+    assert len(md.forbidden_zones) == 1
+    assert len(md.ban_mop_zones) == 1
+
+    # Tap-a-room lookup works in normalized image coordinates
+    # Cropped (10, 12) in Y-up -> nx = 10/29, ny = (23 - 1 - 12)/23
+    assert md.room_id_at_normalized(10 / 29, 10 / 23) == 1
+    assert md.room_id_at_normalized(19 / 29, 10 / 23) == 2
+
+    # Renders a valid PNG through the shared map_render pipeline
+    png = render_map(md, max_px=256)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_decode_tuya_cloud_map_only_channel_2():
+    """Works gracefully when optional channels 4/5/6/7 are absent."""
+    channels = {TUYA_MAP_CHANNEL_MAP: _build_full_tuya_channels()[TUYA_MAP_CHANNEL_MAP]}
+    snap = decode_tuya_cloud_map(channels)
+    assert snap is not None
+    assert snap.map_id == 1
+    assert snap.rooms == []
+    assert snap.pose is None
+    png = render_map(snap.map_data, max_px=128)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_decode_tuya_cloud_map_missing_channel_2_returns_none():
+    assert decode_tuya_cloud_map({}) is None
+    assert decode_tuya_cloud_map({TUYA_MAP_CHANNEL_MAP: b""}) is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_tuya_cloud_map_skips_optional_when_ch2_empty():
+    called: list[int] = []
+
+    async def fetcher(ch: int) -> bytes:
+        called.append(ch)
+        return b""
+
+    assert await fetch_tuya_cloud_map(fetcher) is None
+    assert called == [TUYA_MAP_CHANNEL_MAP]
+
+
+@pytest.mark.asyncio
+async def test_fetch_tuya_cloud_map_tolerates_optional_channel_errors():
+    channels = _build_full_tuya_channels()
+
+    async def fetcher(ch: int) -> bytes:
+        if ch == TUYA_MAP_CHANNEL_RESTRICTED_ZONE:
+            raise RuntimeError("transient error")
+        return channels.get(ch, b"")
+
+    snap = await fetch_tuya_cloud_map(fetcher)
+    assert snap is not None
+    assert [r["name"] for r in snap.rooms] == ["Living Room", "Kitchen"]
+    assert snap.map_data.forbidden_zones == []

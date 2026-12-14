@@ -511,6 +511,87 @@ def test_receives_map(mock_hass, mock_login, connection_type, has_p2p, expected)
     assert coordinator.receives_map is expected
 
 
+@pytest.mark.parametrize(
+    ("connection_type", "has_tuya_client", "expected"),
+    [
+        ("cloud", True, True),
+        ("local", True, True),
+        ("cloud", False, False),
+        ("mqtt", True, True),
+    ],
+)
+def test_receives_map_t2278_tuya_cloud(
+    mock_hass, mock_login, connection_type, has_tuya_client, expected
+):
+    """T2278 receives maps via Tuya Cloud media.detail when a Tuya session exists."""
+    mock_login.tuya_client = MagicMock() if has_tuya_client else None
+    device_info = {
+        "deviceId": "dev_t2278",
+        "deviceModel": "T2278",
+        "deviceName": "L60 Hybrid SES",
+        "apiType": "novel",
+        "connection_type": connection_type,
+    }
+    coordinator = EufyCleanCoordinator(mock_hass, mock_login, device_info)
+    assert coordinator.receives_map is expected
+
+
+def test_apply_tuya_cloud_map_updates_rooms_and_renders(mock_hass, mock_login):
+    """Applying a TuyaCloudMapSnapshot populates map data, rooms, dock, pose, and renders."""
+    from custom_components.robovac_mqtt.api.map_stream import MapData
+    from custom_components.robovac_mqtt.api.tuya_map import TuyaCloudMapSnapshot
+
+    mock_login.tuya_client = MagicMock()
+    mock_hass.async_create_task = MagicMock(side_effect=lambda coro: coro.close())
+    device_info = {
+        "deviceId": "dev_t2278",
+        "deviceModel": "T2278",
+        "deviceName": "L60 Hybrid SES",
+        "apiType": "novel",
+        "connection_type": "cloud",
+    }
+    coordinator = EufyCleanCoordinator(mock_hass, mock_login, device_info)
+    coordinator._rerender_map = MagicMock()
+    coordinator.async_set_updated_data = MagicMock(
+        side_effect=lambda s: setattr(coordinator, "data", s)
+    )
+
+    md = MapData(
+        raw_pixels=b"",
+        width=20,
+        height=20,
+        origin_x=0,
+        origin_y=0,
+        resolution=5,
+        room_pixels=bytes([(1 << 2) | 2]) * 400,
+        room_outline_width=20,
+        room_outline_height=20,
+        room_names={1: "Living Room", 2: "Kitchen"},
+    )
+    snap = TuyaCloudMapSnapshot(
+        map_data=md,
+        map_id=3,
+        map_name="Downstairs",
+        rooms=[{"id": 1, "name": "Living Room"}, {"id": 2, "name": "Kitchen"}],
+        docks=[(10, 15, 0)],
+        pose=(20, 25, 90),
+    )
+
+    with patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
+        coordinator._apply_tuya_cloud_map(snap)
+
+    assert coordinator._map_data is md
+    assert coordinator._dock_pixel == (2, 3)
+    assert coordinator._robot_pixel == (4, 5)
+    assert coordinator.data.map_id == 3
+    assert coordinator.data.rooms == [
+        {"id": 1, "name": "Living Room"},
+        {"id": 2, "name": "Kitchen"},
+    ]
+    assert coordinator.last_seen_maps[3] == "Downstairs"
+    coordinator._rerender_map.assert_called_once()
+
+
 def test_build_device_command_legacy(mock_hass, mock_login):
     """build_device_command should use legacy builder for legacy api_type."""
     device_info = {

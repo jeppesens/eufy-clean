@@ -358,6 +358,36 @@ class EufyLogin:
                 raise TuyaCloudError("NO_SESSION", "no Tuya Cloud session after re-login") from e
             return await self.tuya_client.get_rtc_config(device_id)
 
+    async def get_media_detail(
+        self,
+        device_id: str,
+        map_id: int | str,
+        sub_record_id: str = "1",
+    ) -> bytes:
+        """Fetch one Tuya Cloud media channel, re-logging in once if the session died."""
+        if not self.tuya_client:
+            raise TuyaCloudError("NO_SESSION", "no Tuya Cloud session")
+        try:
+            return await self.tuya_client.get_media_detail(
+                device_id, map_id, sub_record_id=sub_record_id
+            )
+        except TuyaCloudError as e:
+            _LOGGER.debug(
+                "Tuya media detail %s/%s failed: %s; attempting re-login",
+                device_id,
+                map_id,
+                e,
+            )
+            self.tuya_client.sid = None
+            await self.tuya_login()
+            if not self.tuya_client:
+                raise TuyaCloudError(
+                    "NO_SESSION", "no Tuya Cloud session after re-login"
+                ) from e
+            return await self.tuya_client.get_media_detail(
+                device_id, map_id, sub_record_id=sub_record_id
+            )
+
     async def getCloudDevice(self, device_id: str) -> dict[str, Any] | None:
         """Poll a cloud device's DPS via Tuya Cloud API.
 

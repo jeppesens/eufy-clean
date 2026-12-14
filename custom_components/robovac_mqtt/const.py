@@ -72,6 +72,7 @@ EUFY_APPLIANCE_CLEANING: Final = "Cleaning"
 # bearing device is an S1 Pro (see EufyLogin._resolve_tuya_model, issue #131).
 TUYA_PRODUCT_MODELS: Final[dict[str, str]] = {
     # "<tuya_product_id>": "T2080A",   # S1 Pro — fill in from a confirmed device
+    "vbny2iyaapm4wtfx": "T2278",  # L60 Hybrid SES
 }
 # Tuya productId -> reason, for non-vacuum eufy products that share the
 # account's Tuya home and carry a localKey. getCloudDevices() skips them, so
@@ -768,6 +769,17 @@ S1_PRO_MODELS: Final = frozenset({"T2080A"})
 def is_s1_pro(model: str | None) -> bool:
     """True for an S1 Pro model code, whatever its case."""
     return (model or "").upper() in S1_PRO_MODELS
+
+
+# Models whose LiDAR floor map and room list are served over Tuya Cloud HTTPS
+# (tuya.m.device.media.detail v3.0, SCAnkerMap / SCAnkerRoom) rather than
+# Anker MQTT biz/ or local Tuya P2P.
+TUYA_CLOUD_MAP_MODELS: Final = frozenset({"T2278"})
+
+
+def uses_tuya_cloud_map(model: str | None) -> bool:
+    """True for models whose map is served via Tuya Cloud media.detail."""
+    return (model or "").upper() in TUYA_CLOUD_MAP_MODELS
 
 
 # Per-model overrides of ACCESSORY_MAX_LIFE for novel devices whose app lists

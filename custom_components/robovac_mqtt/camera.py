@@ -31,7 +31,7 @@ async def async_setup_entry(
     coordinators: list[EufyCleanCoordinator] = data["coordinators"]
     entities = []
     for coordinator in coordinators:
-        # A map only arrives over Eufy MQTT or the local P2P feed.
+        # A map arrives over Eufy MQTT, the local P2P feed, or Tuya Cloud media.detail.
         if coordinator.receives_map:
             entities.extend(
                 filter_supported_entities(coordinator, [EufyMapCamera(coordinator)])

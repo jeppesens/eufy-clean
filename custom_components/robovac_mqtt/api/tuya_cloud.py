@@ -267,6 +267,46 @@ class TuyaCloudClient:
             "session": p2p.get("session") or {},
         }
 
+    async def get_media_detail(
+        self,
+        device_id: str,
+        map_id: int | str,
+        sub_record_id: str = "1",
+    ) -> bytes:
+        """Fetch paginated hex chunks from ``tuya.m.device.media.detail`` v3.0.
+
+        Returns the hex-decoded concatenation of ``dataList``, or ``b""`` when
+        the channel has no data.
+        """
+        start = "0"
+        hex_parts: list[str] = []
+        while True:
+            result = await self.request(
+                "tuya.m.device.media.detail",
+                data={
+                    "devId": device_id,
+                    "mapId": str(map_id),
+                    "start": start,
+                    "size": 3000,
+                    "datatype": "0",
+                    "subRecordId": sub_record_id,
+                },
+                version="3.0",
+            )
+            if not result:
+                break
+            for item in result.get("dataList") or []:
+                if item:
+                    hex_parts.append(str(item))
+            if not result.get("hasNext"):
+                break
+            next_start = str(result.get("startRow", ""))
+            if not next_start or next_start == start:
+                break
+            start = next_start
+        joined = "".join(hex_parts).strip()
+        return bytes.fromhex(joined) if joined else b""
+
     async def get_device(self, device_id: str) -> dict[str, Any] | None:
         """Poll a single device's state (DPS) from Tuya Cloud."""
         devices = await self.get_device_list()

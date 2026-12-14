@@ -46,6 +46,7 @@ from .api.map_stream import (
 from .api.p2p.mapdata import CHANGED_MAP, CHANGED_POSE, CHANGED_ROOMS, CHANGED_ZONES
 from .api.p2p.mapimage import build_map_data, build_overlay, world_to_grid
 from .api.parser import update_state
+from .api.tuya_map import TuyaCloudMapSnapshot, fetch_tuya_cloud_map
 from .const import (
     CONF_MAP_MAX_PX,
     CONF_NOTIFY_DESKTOP,
@@ -58,6 +59,7 @@ from .const import (
     DOMAIN,
     WORK_STATE_REMOTE_CTRL,
     is_s1_pro,
+    uses_tuya_cloud_map,
 )
 from .errors import screen_error_code
 from .models import VacuumState
@@ -69,6 +71,8 @@ _LOGGER = logging.getLogger(__name__)
 _CLOUD_POLL_INTERVAL = timedelta(seconds=30)
 _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
+_TUYA_CLOUD_MAP_IDLE_INTERVAL = 300.0
+_TUYA_CLOUD_MAP_ACTIVE_INTERVAL = 30.0
 
 
 def _px_dist(a: tuple[int, int], b: tuple[int, int]) -> float:
@@ -180,6 +184,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._p2p_render_cancel: CALLBACK_TYPE | None = None
         self._last_p2p_render: float = 0.0
         self._restore_p2p: dict[str, Any] | None = None
+        self._last_tuya_map_fetch: float = 0.0
+        self._tuya_map_fetching: bool = False
 
         if dps := device_info.get("dps"):
             self.data, _ = self._parse_dps(dps)
@@ -268,13 +274,28 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         )
 
     @property
-    def receives_map(self) -> bool:
-        """True when a map can arrive: over Eufy MQTT or the local P2P feed.
+    def uses_tuya_cloud_map(self) -> bool:
+        """True when this device fetches its map via Tuya Cloud media.detail."""
+        return (
+            self.connection_type in ("cloud", "local")
+            and uses_tuya_cloud_map(self.device_model)
+            and self.eufy_login.tuya_client is not None
+        )
 
-        Tuya Cloud polling never carries one, and on local Tuya the feed only
-        runs when _start_p2p_feed could start it (Tuya 3.3 and a cloud session).
+    @property
+    def receives_map(self) -> bool:
+        """True when a map can arrive: over Eufy MQTT, local P2P, or Tuya Cloud.
+
+        Standard Tuya Cloud polling carries no map, and on local Tuya the P2P
+        feed only runs when _start_p2p_feed could start it (Tuya 3.3 and a
+        cloud session). Models in TUYA_CLOUD_MAP_MODELS (e.g. T2278) fetch
+        their map over Tuya Cloud media.detail.
         """
-        return self.connection_type == "mqtt" or self.p2p is not None
+        return (
+            self.connection_type == "mqtt"
+            or self.p2p is not None
+            or self.uses_tuya_cloud_map
+        )
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -347,7 +368,10 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             await self._fall_back_to_cloud()
             return
         await self.async_load_storage()
-        self._start_p2p_feed()
+        if self.uses_tuya_cloud_map:
+            self.hass.async_create_task(self._async_refresh_tuya_cloud_map(force=True))
+        else:
+            self._start_p2p_feed()
 
     def _start_p2p_feed(self) -> None:
         """Start the live P2P map feed (rooms, map, path, pose) for local Tuya robots.
@@ -499,6 +523,76 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             _CLOUD_POLL_INTERVAL,
         )
         await self.async_load_storage()
+        if self.uses_tuya_cloud_map:
+            self.hass.async_create_task(self._async_refresh_tuya_cloud_map(force=True))
+
+    async def _async_refresh_tuya_cloud_map(self, *, force: bool = False) -> None:
+        """Fetch and decode the Tuya Cloud multi-channel map (e.g. T2278)."""
+        if not self.uses_tuya_cloud_map or self._tuya_map_fetching:
+            return
+        now = time.monotonic()
+        interval = (
+            _TUYA_CLOUD_MAP_ACTIVE_INTERVAL
+            if self._robot_is_moving()
+            else _TUYA_CLOUD_MAP_IDLE_INTERVAL
+        )
+        if not force and self._last_tuya_map_fetch and (now - self._last_tuya_map_fetch) < interval:
+            return
+
+        self._tuya_map_fetching = True
+        try:
+            snapshot = await fetch_tuya_cloud_map(
+                lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)
+            )
+            self._last_tuya_map_fetch = time.monotonic()
+            if snapshot is not None:
+                self._apply_tuya_cloud_map(snapshot)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug(
+                "Tuya Cloud map refresh failed for %s: %s", self.device_name, exc
+            )
+        finally:
+            self._tuya_map_fetching = False
+
+    @callback
+    def _apply_tuya_cloud_map(self, snapshot: TuyaCloudMapSnapshot) -> None:
+        """Fold a decoded Tuya Cloud map snapshot into coordinator state and render."""
+        self._map_data = snapshot.map_data
+
+        if snapshot.docks:
+            dx, dy, _theta = snapshot.docks[0]
+            if dock_px := self._pose_to_pixel(dx, dy):
+                self._dock_pixel = dock_px
+
+        if snapshot.pose is not None:
+            rx, ry, _theta = snapshot.pose
+            self._robot_pixel = self._pose_to_pixel(rx, ry)
+
+        if snapshot.map_id:
+            self._remember_map_id(snapshot.map_id)
+            if snapshot.map_name and self.last_seen_maps.get(snapshot.map_id) != snapshot.map_name:
+                self.last_seen_maps[snapshot.map_id] = snapshot.map_name
+                self.hass.async_create_task(self.async_save_maps())
+
+        if snapshot.rooms:
+            rooms = [{"id": r["id"], "name": r["name"]} for r in snapshot.rooms]
+            new_map_id = snapshot.map_id or self.data.map_id
+            if rooms != self.data.rooms or new_map_id != self.data.map_id:
+                self.async_set_updated_data(
+                    replace(
+                        self.data,
+                        rooms=rooms,
+                        map_id=new_map_id,
+                        received_fields=self.data.received_fields | {"rooms", "map_id"},
+                    )
+                )
+                if self._segment_update_cancel:
+                    self._segment_update_cancel()
+                self._segment_update_cancel = async_call_later(
+                    self.hass, 2.0, self._async_commit_segment_changes
+                )
+
+        self._rerender_map()
 
     @callback
     def _handle_mqtt_message(self, payload: bytes) -> None:
@@ -532,6 +626,13 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                     and new_state.status_code != WORK_STATE_REMOTE_CTRL
                 ):
                     self.p2p.poke()
+                elif (
+                    new_state.activity != prev_activity
+                    and self.uses_tuya_cloud_map
+                ):
+                    self.hass.async_create_task(
+                        self._async_refresh_tuya_cloud_map(force=True)
+                    )
                 if "activity" in changes:
                     # Clear trail when a new cleaning session starts, but preserve it
                     # when the robot briefly docks to empty its bin and then resumes
@@ -1108,6 +1209,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 if dps:
                     new_state, _ = self._parse_dps(dps)
                     self._on_cloud_success()
+                    if self.uses_tuya_cloud_map:
+                        self.hass.async_create_task(
+                            self._async_refresh_tuya_cloud_map(
+                                force=new_state.activity != self.data.activity
+                            )
+                        )
                     return new_state
             except Exception as e:
                 _LOGGER.warning(
