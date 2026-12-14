@@ -89,6 +89,6 @@ Little-endian 84-byte header followed by `mapDataLength` (`sizeX * sizeY`) signe
 ## 4. Integration Mapping
 
 In `custom_components/robovac_mqtt/api/tuya_map.py`:
-- `SCAnkerMap` is cropped to `[vMinX - 5, vMaxX + 5] × [vMinY - 5, vMaxY + 5]` in Y-up row order matching `api/map_render.py`.
+- `SCAnkerMap` pixel rows are Y-up (`row 0 = minY`), while `vMinY`/`vMaxY` in the header are measured from the top (`sizeY - y`), so the Y-up crop is `[vMinX - 5, vMaxX + 5] × [sizeY - (vMaxY + 5), sizeY - (vMinY - 5)]` matching `MapInfo.origin` and `api/map_render.py`.
 - `SCAnkerRoom` polygons are rasterized onto free floor pixels and encoded into `MapData.room_pixels` as `(room_id << 2) | pixel_type`.
 - `RoomParams` (Channel 5), `RestrictedZone` (Channel 6), and `DynamicData` (Channel 7) populate `MapData.rooms`, `virtual_walls`, `forbidden_zones`, `ban_mop_zones`, and `robot_pose` so the existing Home Assistant map camera and room entities work without model-specific UI logic.

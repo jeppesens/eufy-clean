@@ -198,10 +198,12 @@ def decode_sc_anker_map(
     ]
 
     # Crop to active bounding box with 5 px margin (SCAnkerTool.handleAnkerDeducte).
+    # Note: SCAnkerMap pixel rows are stored Y-up (row 0 = minY), whereas vMinY/vMaxY
+    # in the header are measured from the top (sizeY - y). Convert Y bounds to Y-up.
     x0 = max(0, v_min_x - 5)
-    x1 = min(size_x - 1, v_max_x + 5)
-    y0 = max(0, v_min_y - 5)
-    y1 = min(size_y - 1, v_max_y + 5)
+    x1 = min(size_x, v_max_x + 5)
+    y0 = max(0, size_y - (v_max_y + 5))
+    y1 = min(size_y, size_y - (v_min_y - 5))
     crop_w = max(1, x1 - x0)
     crop_h = max(1, y1 - y0)
 
@@ -267,9 +269,8 @@ def decode_sc_anker_map(
                 outline[i] = ((m - 1) << 2) | 2
 
     res_cm = info_resolution if info_resolution else (round(resolution_m * 100) or 5)
-    # Compute the cropped Y-up grid origin directly from the SCAnkerMap header:
-    # row y=0 corresponds to full-grid row y0, so world_y = min_y + y0 * res_m.
-    # (MapInfo.origin.y from the firmware uses the Y-flipped top margin sizeY-y1.)
+    # Cropped Y-up grid row 0 is full-grid row y0 = sizeY - (vMaxY + 5), which
+    # matches MapInfo.origin and keeps all world-cm overlays aligned with pixels.
     res_m = resolution_m if resolution_m > 0 else (res_cm / 100.0)
     origin_x = round((min_x + x0 * res_m) * 100)
     origin_y = round((min_y + y0 * res_m) * 100)

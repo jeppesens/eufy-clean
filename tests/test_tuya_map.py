@@ -256,18 +256,18 @@ def test_decode_sc_anker_map_crops_and_rasterizes_rooms():
     assert md.room_pixels is not None
     assert len(md.room_pixels) == 29 * 23
 
-    # Verify a point inside Room 1 (full grid (15, 15) -> cropped (10, 12))
-    cell_r1 = md.room_pixels[12 * md.width + 10]
+    # Verify a point inside Room 1 (full grid (15, 15) -> cropped (10, 11))
+    cell_r1 = md.room_pixels[11 * md.width + 10]
     assert cell_r1 >> 2 == 1
     assert cell_r1 & 3 == 2
 
-    # Verify a point inside Room 2 (full grid (24, 15) -> cropped (19, 12))
-    cell_r2 = md.room_pixels[12 * md.width + 19]
+    # Verify a point inside Room 2 (full grid (24, 15) -> cropped (19, 11))
+    cell_r2 = md.room_pixels[11 * md.width + 19]
     assert cell_r2 >> 2 == 2
     assert cell_r2 & 3 == 2
 
-    # Verify wall pixel (full grid (10, 15) -> cropped (5, 12)) is NOT overwritten by room polygon
-    cell_wall = md.room_pixels[12 * md.width + 5]
+    # Verify wall pixel (full grid (10, 15) -> cropped (5, 11)) is NOT overwritten by room polygon
+    cell_wall = md.room_pixels[11 * md.width + 5]
     assert cell_wall & 3 == 1
 
 
@@ -288,15 +288,15 @@ def test_decode_tuya_cloud_map_full_pipeline_and_render():
 
     md = snap.map_data
     assert (md.width, md.height) == (29, 23)
-    assert (md.origin_x, md.origin_y) == (-75, -60)
+    assert (md.origin_x, md.origin_y) == (-75, -55)
     assert len(md.virtual_walls) == 1
     assert len(md.forbidden_zones) == 1
     assert len(md.ban_mop_zones) == 1
 
     # Tap-a-room lookup works in normalized image coordinates
-    # Cropped (10, 12) in Y-up -> nx = 10/29, ny = (23 - 1 - 12)/23
-    assert md.room_id_at_normalized(10 / 29, 10 / 23) == 1
-    assert md.room_id_at_normalized(19 / 29, 10 / 23) == 2
+    # Cropped (10, 11) in Y-up -> nx = 10/29, ny = (23 - 1 - 11)/23
+    assert md.room_id_at_normalized(10 / 29, 11 / 23) == 1
+    assert md.room_id_at_normalized(19 / 29, 11 / 23) == 2
 
     # Renders a valid PNG through the shared map_render pipeline
     png = render_map(md, max_px=256)
@@ -395,18 +395,19 @@ def test_decode_sc_anker_map_rejects_empty_placeholder_during_relocalization():
         decode_sc_anker_map(header_blank + bytes(40 * 30))
 
 
-def test_decode_tuya_cloud_map_uses_y_up_origin_not_y_flipped_map_info_origin():
-    """origin_y uses the SCAnkerMap bottom margin y0, not MapInfo's Y-flipped top margin."""
-    # Asymmetric vertical crop: size_y=30, v_min_y=12 (y0=7), v_max_y=20 (y1=25, top margin=5)
+def test_decode_tuya_cloud_map_converts_y_down_bounds_without_clipping_bottom():
+    """Header vMinY/vMaxY are Y-down (sizeY - y); converting them preserves the bottom wall and matches MapInfo.origin."""
+    # Asymmetric vertical content in Y-up rows [5..13] on a 30-row grid:
+    # Y-down header bounds are v_min_y = 30 - 13 = 17, v_max_y = 30 - 5 = 25.
     size_x, size_y = 40, 30
     grid = bytearray(size_x * size_y)
-    for y in range(12, 21):
+    for y in range(5, 14):
         for x in range(10, 29):
-            grid[y * size_x + x] = 127
+            grid[y * size_x + x] = 0x80 if y == 5 else 127
     header = struct.pack(
         "<15i5fi",
         0, 0, 1, 0, 0, 0,
-        10, 28, 12, 20,
+        10, 28, 17, 25,
         1, 0, 1, size_x, size_y,
         -1.0, -0.75, 1.0, 0.75, 0.05,
         size_x * size_y,
@@ -417,14 +418,18 @@ def test_decode_tuya_cloud_map_uses_y_up_origin_not_y_flipped_map_info_origin():
         pixels=_lz4_compress_literals_only(z),
         pixel_size=len(z),
         info=stream_pb2.MapInfo(
-            width=29,
+            width=28,
             height=18,
             resolution=5,
-            # Firmware's Y-flipped origin_y = (-0.75 + 5*0.05)*100 = -50 (wrong for Y-up!)
-            origin=common_pb2.Point(x=-75, y=-50),
+            origin=common_pb2.Point(x=-75, y=-75),
         ),
     )
     snap = decode_tuya_cloud_map({TUYA_MAP_CHANNEL_MAP: _frame_proto(ch2_msg)})
     assert snap is not None
-    # True Y-up origin_y = (-0.75 + 7*0.05)*100 = -40
-    assert (snap.map_data.origin_x, snap.map_data.origin_y) == (-75, -40)
+    md = snap.map_data
+    # y0 = 30 - (25 + 5) = 0, y1 = 30 - (17 - 5) = 18 -> origin_y = -75 (matches MapInfo.origin.y)
+    assert (md.width, md.height) == (28, 18)
+    assert (md.origin_x, md.origin_y) == (-75, -75)
+    assert md.room_pixels is not None
+    # Bottom wall at full-grid (15, 5) -> cropped (10, 5) is preserved (not clipped!)
+    assert (md.room_pixels[5 * md.width + 10] & 3) == 1
