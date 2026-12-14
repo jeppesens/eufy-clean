@@ -176,6 +176,10 @@ def decode_sc_anker_map(
 
     if size_x <= 0 or size_y <= 0 or size_x * size_y > MAX_MAP_PIXELS:
         raise ValueError(f"Invalid SCAnkerMap dimensions: {size_x}x{size_y}")
+    if v_min_x >= v_max_x or v_min_y >= v_max_y:
+        raise ValueError(
+            f"Empty SCAnkerMap active bounds: x=[{v_min_x}, {v_max_x}] y=[{v_min_y}, {v_max_y}]"
+        )
     if map_data_len < 0 or len(unpacked) < _SC_ANKER_MAP_HEADER_SIZE + map_data_len:
         raise ValueError(
             f"SCAnkerMap length mismatch: {len(unpacked)} < {map_data_len} + {_SC_ANKER_MAP_HEADER_SIZE}"
@@ -195,6 +199,7 @@ def decode_sc_anker_map(
 
     outline = bytearray([_OUTLINE_UNKNOWN]) * (crop_w * crop_h)
     seen_rooms: set[int] = set()
+    has_content = False
 
     # SCAnkerMap is already Y-up (row 0 = minY), matching MapData / render_map.
     for y in range(crop_h):
@@ -216,6 +221,7 @@ def decode_sc_anker_map(
                 val -= 256
             if val in (-128, -1, -9):
                 outline[dst_row + x] = _OUTLINE_WALL
+                has_content = True
             elif val == 0:
                 outline[dst_row + x] = _OUTLINE_UNKNOWN
             elif 10 <= val <= 59:
@@ -225,8 +231,13 @@ def decode_sc_anker_map(
                     seen_rooms.add(rid)
                 else:
                     outline[dst_row + x] = _OUTLINE_FLOOR
+                has_content = True
             else:
                 outline[dst_row + x] = _OUTLINE_FLOOR
+                has_content = True
+
+    if not has_content:
+        raise ValueError("Empty SCAnkerMap (no explored floor or wall pixels)")
 
     # Rasterize SCAnkerRoom polygon chains onto free floor pixels.
     if room_chains:

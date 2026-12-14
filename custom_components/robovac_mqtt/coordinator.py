@@ -550,8 +550,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             snapshot = await fetch_tuya_cloud_map(
                 lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)
             )
-            self._last_tuya_map_fetch = time.monotonic()
             if snapshot is not None:
+                self._last_tuya_map_fetch = time.monotonic()
                 self._apply_tuya_cloud_map(snapshot)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug(

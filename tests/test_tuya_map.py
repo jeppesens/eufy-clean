@@ -364,3 +364,30 @@ async def test_fetch_tuya_cloud_pose_fetches_only_channel_7():
     pose = await fetch_tuya_cloud_pose(fetcher)
     assert pose == (5, 10, 157)
     assert called == [TUYA_MAP_CHANNEL_DYNAMIC_DATA]
+
+
+def test_decode_sc_anker_map_rejects_empty_placeholder_during_relocalization():
+    """Transient empty/default-bounds maps (e.g. undocking/docking) are rejected."""
+    # Default 400x400 sentinel bounds (SCAnkerMap.java)
+    header_sentinel = struct.pack(
+        "<15i5fi",
+        0, 0, 1, 0, 0, 0,
+        400, 400, 400, 400,
+        1, 0, 1, 800, 800,
+        -20.0, -20.0, 20.0, 20.0, 0.05,
+        800 * 800,
+    )
+    with pytest.raises(ValueError, match="Empty SCAnkerMap active bounds"):
+        decode_sc_anker_map(header_sentinel + bytes(800 * 800))
+
+    # Valid bounds but all pixels are 0 (unknown / transparent)
+    header_blank = struct.pack(
+        "<15i5fi",
+        0, 0, 1, 0, 0, 0,
+        10, 20, 10, 20,
+        1, 0, 1, 40, 30,
+        -1.0, -1.0, 1.0, 1.0, 0.05,
+        40 * 30,
+    )
+    with pytest.raises(ValueError, match="no explored floor or wall pixels"):
+        decode_sc_anker_map(header_blank + bytes(40 * 30))
