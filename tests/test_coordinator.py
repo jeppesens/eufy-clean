@@ -1077,3 +1077,23 @@ async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
     await coord._async_poll_tuya_cloud_pose()
     assert coord._robot_heading == pytest.approx(3.14)
     assert coord._rerender_map.call_count == 2
+
+    # Relocating far away (> max_step) restarts the trail instead of freezing it
+    coord._apply_tuya_cloud_pose((90, 90, 0))  # pixel (38, 38), dist ~25.5 > 40//3=13
+    assert coord._robot_trail == [(38, 38)]
+    coord._apply_tuya_cloud_pose((70, 90, 0))  # pixel (34, 38), dist 4 <= 13
+    assert coord._robot_trail == [(38, 38), (34, 38)]
+
+    # Cloud polling clears the trail when a new clean starts after error -> docked
+    coord.connection_type = "cloud"
+    coord.data = VacuumState(activity="error")
+    mock_login.getCloudDevice = AsyncMock(return_value={"153": ""})
+    coord._parse_dps = MagicMock(return_value=(VacuumState(activity="docked"), {}))
+    coord._async_refresh_tuya_cloud_map = AsyncMock()
+    await coord._async_update_data()
+    assert coord._dock_arrival_time is None
+
+    coord.data = VacuumState(activity="docked")
+    coord._parse_dps = MagicMock(return_value=(VacuumState(activity="cleaning"), {}))
+    await coord._async_update_data()
+    assert coord._robot_trail == []

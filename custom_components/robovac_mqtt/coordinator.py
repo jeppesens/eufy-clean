@@ -628,11 +628,15 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 else:
                     d = _px_dist(self._robot_trail[-1], robot_px)
                     max_step = (
-                        max(self._map_data.width, self._map_data.height) // 10
+                        max(self._map_data.width, self._map_data.height) // 3
                         if self._map_data
                         else 400
                     )
-                    if 3 <= d <= max_step:
+                    if d > max_step:
+                        # Robot was relocated or resumed far from the previous trail;
+                        # restart the trail here rather than freezing or drawing through walls.
+                        self._robot_trail = [robot_px]
+                    elif d >= 3:
                         self._robot_trail.append(robot_px)
             if robot_px != self._robot_pixel or heading != self._robot_heading:
                 self._robot_pixel = robot_px
@@ -1302,9 +1306,30 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             try:
                 dps = await self.eufy_login.getCloudDevice(self.device_id)
                 if dps:
+                    prev_activity = self.data.activity
                     new_state, _ = self._parse_dps(dps)
                     self._on_cloud_success()
                     if self.uses_tuya_cloud_map:
+                        activity_changed = new_state.activity != prev_activity
+                        if activity_changed:
+                            if new_state.activity == "cleaning":
+                                brief_dock_visit = (
+                                    self._dock_arrival_time is not None
+                                    and time.monotonic() - self._dock_arrival_time < 600
+                                )
+                                if not brief_dock_visit:
+                                    self._robot_trail.clear()
+                                    self._robot_pixel = None
+                                    if self._map_data is not None:
+                                        self._rerender_map()
+                                self._dock_arrival_time = None
+                            elif new_state.activity in ("docked", "idle"):
+                                if prev_activity == "returning" and self._dock_arrival_time is None:
+                                    self._dock_arrival_time = time.monotonic()
+                                elif prev_activity == "error":
+                                    self._dock_arrival_time = None
+                            elif new_state.activity == "error":
+                                self._dock_arrival_time = None
                         self._sync_tuya_pose_polling(
                             active=(
                                 new_state.activity in ("cleaning", "returning")
@@ -1312,9 +1337,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                             )
                         )
                         self.hass.async_create_task(
-                            self._async_refresh_tuya_cloud_map(
-                                force=new_state.activity != self.data.activity
-                            )
+                            self._async_refresh_tuya_cloud_map(force=activity_changed)
                         )
                     return new_state
             except Exception as e:
