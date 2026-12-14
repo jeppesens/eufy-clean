@@ -391,3 +391,38 @@ def test_decode_sc_anker_map_rejects_empty_placeholder_during_relocalization():
     )
     with pytest.raises(ValueError, match="no explored floor or wall pixels"):
         decode_sc_anker_map(header_blank + bytes(40 * 30))
+
+
+def test_decode_tuya_cloud_map_uses_y_up_origin_not_y_flipped_map_info_origin():
+    """origin_y uses the SCAnkerMap bottom margin y0, not MapInfo's Y-flipped top margin."""
+    # Asymmetric vertical crop: size_y=30, v_min_y=12 (y0=7), v_max_y=20 (y1=25, top margin=5)
+    size_x, size_y = 40, 30
+    grid = bytearray(size_x * size_y)
+    for y in range(12, 21):
+        for x in range(10, 29):
+            grid[y * size_x + x] = 127
+    header = struct.pack(
+        "<15i5fi",
+        0, 0, 1, 0, 0, 0,
+        10, 28, 12, 20,
+        1, 0, 1, size_x, size_y,
+        -1.0, -0.75, 1.0, 0.75, 0.05,
+        size_x * size_y,
+    )
+    z = zlib.compress(header + bytes(grid))
+    ch2_msg = stream_pb2.Map(
+        id=1,
+        pixels=_lz4_compress_literals_only(z),
+        pixel_size=len(z),
+        info=stream_pb2.MapInfo(
+            width=29,
+            height=18,
+            resolution=5,
+            # Firmware's Y-flipped origin_y = (-0.75 + 5*0.05)*100 = -50 (wrong for Y-up!)
+            origin=common_pb2.Point(x=-75, y=-50),
+        ),
+    )
+    snap = decode_tuya_cloud_map({TUYA_MAP_CHANNEL_MAP: _frame_proto(ch2_msg)})
+    assert snap is not None
+    # True Y-up origin_y = (-0.75 + 7*0.05)*100 = -40
+    assert (snap.map_data.origin_x, snap.map_data.origin_y) == (-75, -40)

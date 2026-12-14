@@ -136,8 +136,6 @@ def decode_sc_anker_map(
     virtual_walls: list[tuple[tuple[int, int], tuple[int, int]]] | None = None,
     forbidden_zones: list[list[tuple[int, int]]] | None = None,
     ban_mop_zones: list[list[tuple[int, int]]] | None = None,
-    info_origin_x: int | None = None,
-    info_origin_y: int | None = None,
     info_resolution: int | None = None,
 ) -> tuple[MapData, int]:
     """Decode a zlib/gzip-compressed or raw ``SCAnkerMap`` into ``(MapData, map_head_id)``.
@@ -259,12 +257,12 @@ def decode_sc_anker_map(
                 outline[i] = ((m - 1) << 2) | 2
 
     res_cm = info_resolution if info_resolution else (round(resolution_m * 100) or 5)
-    if info_origin_x is not None and info_origin_y is not None:
-        origin_x, origin_y = info_origin_x, info_origin_y
-    else:
-        res_m = resolution_m if resolution_m > 0 else (res_cm / 100.0)
-        origin_x = round((min_x + x0 * res_m) * 100)
-        origin_y = round((min_y + y0 * res_m) * 100)
+    # Compute the cropped Y-up grid origin directly from the SCAnkerMap header:
+    # row y=0 corresponds to full-grid row y0, so world_y = min_y + y0 * res_m.
+    # (MapInfo.origin.y from the firmware uses the Y-flipped top margin sizeY-y1.)
+    res_m = resolution_m if resolution_m > 0 else (res_cm / 100.0)
+    origin_x = round((min_x + x0 * res_m) * 100)
+    origin_y = round((min_y + y0 * res_m) * 100)
 
     resolved_names = dict(room_names or {})
     for rid in sorted(seen_rooms):
@@ -381,8 +379,6 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
             return None
         decompressed = _decompress_lz4(map_msg.pixels, map_msg.pixel_size)
         has_info = map_msg.HasField("info")
-        info_origin_x = map_msg.info.origin.x if has_info and map_msg.info.HasField("origin") else None
-        info_origin_y = map_msg.info.origin.y if has_info and map_msg.info.HasField("origin") else None
         info_resolution = map_msg.info.resolution if has_info and map_msg.info.resolution else None
 
         map_data, map_head_id = decode_sc_anker_map(
@@ -392,8 +388,6 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
             virtual_walls=virtual_walls,
             forbidden_zones=forbidden_zones,
             ban_mop_zones=ban_mop_zones,
-            info_origin_x=info_origin_x,
-            info_origin_y=info_origin_y,
             info_resolution=info_resolution,
         )
     except (DecodeError, ValueError, zlib.error, OSError) as exc:
