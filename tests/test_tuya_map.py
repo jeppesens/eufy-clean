@@ -125,7 +125,7 @@ def _build_sc_anker_room_bytes(
 
 def _build_full_tuya_channels() -> dict[int, bytes]:
     """Build synthetic T2278 channels 2, 4, 5, 6, 7."""
-    # Crop box: x0=5, x1=34 (w=29), y0=3, y1=26 (h=23)
+    # Crop box: x0=5, x1=34 (w=29), y0=4, y1=27 (h=23)
     sc_map_zlib = _build_sc_anker_map_bytes()
     ch2_msg = stream_pb2.Map(
         id=1,
@@ -135,7 +135,7 @@ def _build_full_tuya_channels() -> dict[int, bytes]:
             width=29,
             height=23,
             resolution=5,
-            origin=common_pb2.Point(x=-75, y=-60),
+            origin=common_pb2.Point(x=-75, y=-55),
             docks=[common_pb2.Pose(x=0, y=0, theta=0)],
         ),
         name="Main Floor",

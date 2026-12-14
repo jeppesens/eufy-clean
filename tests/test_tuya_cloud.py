@@ -394,6 +394,24 @@ async def test_get_media_detail_stops_on_repeated_start_row():
     assert mock_req.call_count == 1
 
 
+@pytest.mark.asyncio
+async def test_get_media_detail_stops_on_none_start_row():
+    """Guard against sending 'None' as start when API returns startRow=None."""
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    client.sid = "test_sid"
+
+    with patch.object(
+        client,
+        "request",
+        new_callable=AsyncMock,
+        return_value={"dataList": ["ccdd"], "hasNext": True, "startRow": None},
+    ) as mock_req:
+        raw = await client.get_media_detail("dev1", 2)
+
+    assert raw == b"\xcc\xdd"
+    assert mock_req.call_count == 1
+
+
 # ── Login flow ──────────────────────────────────────────────────────
 
 

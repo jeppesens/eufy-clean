@@ -430,10 +430,10 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
     )
 
 
-async def fetch_tuya_cloud_map(
+async def fetch_tuya_cloud_map_channels(
     fetcher: Callable[[int], Awaitable[bytes]],
-) -> TuyaCloudMapSnapshot | None:
-    """Fetch channels 2, 4, 5, 6, 7 using ``fetcher(channel_id)`` and decode them."""
+) -> dict[int, bytes] | None:
+    """Fetch raw channels 2, 4, 5, 6, 7 using ``fetcher(channel_id)``."""
     raw_map = await fetcher(TUYA_MAP_CHANNEL_MAP)
     if not raw_map:
         return None
@@ -449,6 +449,16 @@ async def fetch_tuya_cloud_map(
         elif res:
             channels[ch] = res
 
+    return channels
+
+
+async def fetch_tuya_cloud_map(
+    fetcher: Callable[[int], Awaitable[bytes]],
+) -> TuyaCloudMapSnapshot | None:
+    """Fetch channels 2, 4, 5, 6, 7 using ``fetcher(channel_id)`` and decode them."""
+    channels = await fetch_tuya_cloud_map_channels(fetcher)
+    if not channels:
+        return None
     return decode_tuya_cloud_map(channels)
 
 

@@ -300,10 +300,16 @@ class TuyaCloudClient:
                     hex_parts.append(str(item))
             if not result.get("hasNext"):
                 break
-            next_start = str(result.get("startRow", ""))
+            next_start = str(result.get("startRow") or "")
             if not next_start or next_start == start:
                 break
             start = next_start
+        else:
+            _LOGGER.warning(
+                "Tuya media detail %s/%s reached 32-page pagination cap; payload may be truncated",
+                device_id,
+                map_id,
+            )
         joined = "".join(hex_parts).strip()
         return bytes.fromhex(joined) if joined else b""
 

@@ -1089,7 +1089,7 @@ async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
     coord.data = VacuumState(activity="error")
     mock_login.getCloudDevice = AsyncMock(return_value={"153": ""})
     coord._parse_dps = MagicMock(return_value=(VacuumState(activity="docked"), {}))
-    coord._async_refresh_tuya_cloud_map = AsyncMock()
+    coord.async_refresh_tuya_cloud_map = AsyncMock()
     await coord._async_update_data()
     assert coord._dock_arrival_time is None
 
@@ -1097,3 +1097,103 @@ async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
     coord._parse_dps = MagicMock(return_value=(VacuumState(activity="cleaning"), {}))
     await coord._async_update_data()
     assert coord._robot_trail == []
+
+    # Cloud polling records dock arrival even when 30s poll skips 'returning'
+    coord.data = VacuumState(activity="cleaning")
+    coord._parse_dps = MagicMock(return_value=(VacuumState(activity="docked"), {}))
+    await coord._async_update_data()
+    assert coord._dock_arrival_time is not None
+
+
+@pytest.mark.asyncio
+async def test_t2278_map_switch_clears_stale_overlays_and_queues_forced_refresh(
+    mock_hass, mock_login
+):
+    """Map switch clears stale trail/dock/pose/rooms; forced refresh during fetch queues one retry."""
+    from custom_components.robovac_mqtt.api.tuya_map import TuyaCloudMapSnapshot
+
+    mock_login.tuya_client = MagicMock()
+    created_coros = []
+
+    def _capture_task(coro):
+        created_coros.append(coro)
+        coro.close()
+
+    mock_hass.async_create_task = MagicMock(side_effect=_capture_task)
+    coord = EufyCleanCoordinator(
+        mock_hass,
+        mock_login,
+        {
+            "deviceId": "dev-t2278",
+            "deviceModel": "T2278",
+            "deviceName": "L60",
+            "connection_type": "cloud",
+        },
+    )
+    coord._rerender_map = MagicMock()
+    coord.async_set_updated_data = MagicMock(
+        side_effect=lambda s: setattr(coord, "data", s)
+    )
+
+    md1 = MapData(
+        raw_pixels=b"",
+        width=20,
+        height=20,
+        origin_x=0,
+        origin_y=0,
+        resolution=5,
+        room_pixels=bytes([(1 << 2) | 2]) * 400,
+        room_outline_width=20,
+        room_outline_height=20,
+        room_names={1: "Living Room"},
+    )
+    snap1 = TuyaCloudMapSnapshot(
+        map_data=md1,
+        map_id=1,
+        rooms=[{"id": 1, "name": "Living Room"}],
+        docks=[(10, 15, 0)],
+        pose=(20, 25, 90),
+    )
+    with patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
+        coord._apply_tuya_cloud_map(snap1)
+    coord._robot_trail = [(4, 5), (6, 7)]
+
+    # Switch to map 2 with different origin and no docks/pose/rooms
+    md2 = MapData(
+        raw_pixels=b"",
+        width=30,
+        height=30,
+        origin_x=-50,
+        origin_y=-50,
+        resolution=5,
+        room_pixels=bytes([(1 << 2) | 2]) * 900,
+        room_outline_width=30,
+        room_outline_height=30,
+    )
+    snap2 = TuyaCloudMapSnapshot(map_data=md2, map_id=2)
+    with patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
+        coord._apply_tuya_cloud_map(snap2)
+
+    assert coord._robot_trail == []
+    assert coord._dock_pixel is None
+    assert coord._robot_pixel is None
+    assert coord._robot_heading is None
+    assert coord.data.map_id == 2
+    assert coord.data.rooms == []
+
+    # Forced refresh while a fetch is in-flight sets pending flag and schedules follow-up
+    coord._tuya_map_fetching = True
+    await coord.async_refresh_tuya_cloud_map(force=True)
+    assert coord._tuya_map_refresh_pending is True
+
+    # Reset and run real refresh path through async_add_executor_job
+    coord._tuya_map_fetching = False
+    coord._tuya_map_refresh_pending = False
+    mock_hass.async_add_executor_job = AsyncMock(return_value=snap1)
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.fetch_tuya_cloud_map_channels",
+        new_callable=AsyncMock,
+        return_value={2: b"raw"},
+    ), patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
+        await coord.async_refresh_tuya_cloud_map(force=True)
+    mock_hass.async_add_executor_job.assert_awaited_once()

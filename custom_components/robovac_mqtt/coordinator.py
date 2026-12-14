@@ -48,7 +48,8 @@ from .api.p2p.mapimage import build_map_data, build_overlay, world_to_grid
 from .api.parser import update_state
 from .api.tuya_map import (
     TuyaCloudMapSnapshot,
-    fetch_tuya_cloud_map,
+    decode_tuya_cloud_map,
+    fetch_tuya_cloud_map_channels,
     fetch_tuya_cloud_pose,
 )
 from .const import (
@@ -191,6 +192,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._restore_p2p: dict[str, Any] | None = None
         self._last_tuya_map_fetch: float = 0.0
         self._tuya_map_fetching: bool = False
+        self._tuya_map_refresh_pending: bool = False
         self._tuya_pose_poll_cancel: CALLBACK_TYPE | None = None
         self._tuya_pose_fetching: bool = False
 
@@ -377,7 +379,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         await self.async_load_storage()
         if self.uses_tuya_cloud_map:
             self._sync_tuya_pose_polling()
-            self.hass.async_create_task(self._async_refresh_tuya_cloud_map(force=True))
+            self.hass.async_create_task(self.async_refresh_tuya_cloud_map(force=True))
         else:
             self._start_p2p_feed()
 
@@ -533,11 +535,15 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         await self.async_load_storage()
         if self.uses_tuya_cloud_map:
             self._sync_tuya_pose_polling()
-            self.hass.async_create_task(self._async_refresh_tuya_cloud_map(force=True))
+            self.hass.async_create_task(self.async_refresh_tuya_cloud_map(force=True))
 
-    async def _async_refresh_tuya_cloud_map(self, *, force: bool = False) -> None:
+    async def async_refresh_tuya_cloud_map(self, *, force: bool = False) -> None:
         """Fetch and decode the Tuya Cloud multi-channel map (e.g. T2278)."""
-        if not self.uses_tuya_cloud_map or self._tuya_map_fetching:
+        if not self.uses_tuya_cloud_map:
+            return
+        if self._tuya_map_fetching:
+            if force:
+                self._tuya_map_refresh_pending = True
             return
         now = time.monotonic()
         if (
@@ -549,8 +555,13 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
         self._tuya_map_fetching = True
         try:
-            snapshot = await fetch_tuya_cloud_map(
+            channels = await fetch_tuya_cloud_map_channels(
                 lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)
+            )
+            snapshot = (
+                await self.hass.async_add_executor_job(decode_tuya_cloud_map, channels)
+                if channels
+                else None
             )
             if snapshot is not None:
                 self._last_tuya_map_fetch = time.monotonic()
@@ -561,6 +572,11 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             )
         finally:
             self._tuya_map_fetching = False
+            if self._tuya_map_refresh_pending:
+                self._tuya_map_refresh_pending = False
+                self.hass.async_create_task(
+                    self.async_refresh_tuya_cloud_map(force=True)
+                )
 
     def _is_tuya_cloud_pose_active(self) -> bool:
         """Return True when a Tuya Cloud map device should poll Channel 7 live pose."""
@@ -647,22 +663,41 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         elif self._robot_pixel is not None:
             self._robot_pixel = None
             self._robot_heading = None
-            self._update_current_room()
+            self._rerender_map()
 
     @callback
     def _apply_tuya_cloud_map(self, snapshot: TuyaCloudMapSnapshot) -> None:
         """Fold a decoded Tuya Cloud map snapshot into coordinator state and render."""
+        prev_map = self._map_data
+        prev_map_id = self.data.map_id
+        map_switched = bool(
+            snapshot.map_id and prev_map_id and snapshot.map_id != prev_map_id
+        )
+        grid_changed = prev_map is not None and (
+            prev_map.origin_x != snapshot.map_data.origin_x
+            or prev_map.origin_y != snapshot.map_data.origin_y
+            or prev_map.width != snapshot.map_data.width
+            or prev_map.height != snapshot.map_data.height
+            or prev_map.resolution != snapshot.map_data.resolution
+        )
         self._map_data = snapshot.map_data
+
+        if map_switched or grid_changed:
+            self._robot_trail.clear()
+            if not snapshot.docks:
+                self._dock_pixel = None
+            if snapshot.pose is None:
+                self._robot_pixel = None
+                self._robot_heading = None
 
         if snapshot.docks:
             dx, dy, _theta = snapshot.docks[0]
-            if dock_px := self._pose_to_pixel(dx, dy):
-                self._dock_pixel = dock_px
+            self._dock_pixel = self._pose_to_pixel(dx, dy)
 
         if snapshot.pose is not None:
             rx, ry, theta = snapshot.pose
             self._robot_pixel = self._pose_to_pixel(rx, ry)
-            self._robot_heading = theta / 100.0
+            self._robot_heading = theta / 100.0 if self._robot_pixel is not None else None
 
         if snapshot.map_id:
             self._remember_map_id(snapshot.map_id)
@@ -670,9 +705,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self.last_seen_maps[snapshot.map_id] = snapshot.map_name
                 self.hass.async_create_task(self.async_save_maps())
 
+        new_map_id = snapshot.map_id or self.data.map_id
         if snapshot.rooms:
             rooms = [{"id": r["id"], "name": r["name"]} for r in snapshot.rooms]
-            new_map_id = snapshot.map_id or self.data.map_id
             if rooms != self.data.rooms or new_map_id != self.data.map_id:
                 self.async_set_updated_data(
                     replace(
@@ -687,6 +722,20 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self._segment_update_cancel = async_call_later(
                     self.hass, 2.0, self._async_commit_segment_changes
                 )
+        elif map_switched:
+            self.async_set_updated_data(
+                replace(
+                    self.data,
+                    rooms=[],
+                    map_id=new_map_id,
+                    received_fields=self.data.received_fields | {"rooms", "map_id"},
+                )
+            )
+            if self._segment_update_cancel:
+                self._segment_update_cancel()
+            self._segment_update_cancel = async_call_later(
+                self.hass, 2.0, self._async_commit_segment_changes
+            )
 
         self._rerender_map()
         self._sync_tuya_pose_polling()
@@ -732,7 +781,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                     )
                 ):
                     self.hass.async_create_task(
-                        self._async_refresh_tuya_cloud_map(force=True)
+                        self.async_refresh_tuya_cloud_map(force=True)
                     )
                 if "activity" in changes:
                     # Clear trail when a new cleaning session starts, but preserve it
@@ -1330,7 +1379,10 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                                     self._robot_pixel = None
                                 self._dock_arrival_time = None
                             elif new_state.activity in ("docked", "idle"):
-                                if prev_activity == "returning" and self._dock_arrival_time is None:
+                                if (
+                                    prev_activity in ("cleaning", "returning")
+                                    and self._dock_arrival_time is None
+                                ):
                                     self._dock_arrival_time = time.monotonic()
                                 elif prev_activity == "error":
                                     self._dock_arrival_time = None
@@ -1345,7 +1397,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                             )
                         )
                         self.hass.async_create_task(
-                            self._async_refresh_tuya_cloud_map(
+                            self.async_refresh_tuya_cloud_map(
                                 force=activity_changed or map_changed
                             )
                         )
