@@ -376,6 +376,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return
         await self.async_load_storage()
         if self.uses_tuya_cloud_map:
+            self._sync_tuya_pose_polling()
             self.hass.async_create_task(self._async_refresh_tuya_cloud_map(force=True))
         else:
             self._start_p2p_feed()
@@ -531,6 +532,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         )
         await self.async_load_storage()
         if self.uses_tuya_cloud_map:
+            self._sync_tuya_pose_polling()
             self.hass.async_create_task(self._async_refresh_tuya_cloud_map(force=True))
 
     async def _async_refresh_tuya_cloud_map(self, *, force: bool = False) -> None:
@@ -703,6 +705,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             if dps := payload_data.get("data"):
                 # Calculate new state based on connection
                 prev_activity = self.data.activity
+                prev_map_id = self.data.map_id
                 new_state, changes = self._parse_dps(dps)
 
                 if "error_code" in changes:
@@ -722,8 +725,11 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 ):
                     self.p2p.poke()
                 elif (
-                    new_state.activity != prev_activity
-                    and self.uses_tuya_cloud_map
+                    self.uses_tuya_cloud_map
+                    and (
+                        new_state.activity != prev_activity
+                        or (bool(new_state.map_id) and new_state.map_id != prev_map_id)
+                    )
                 ):
                     self.hass.async_create_task(
                         self._async_refresh_tuya_cloud_map(force=True)
@@ -1307,10 +1313,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 dps = await self.eufy_login.getCloudDevice(self.device_id)
                 if dps:
                     prev_activity = self.data.activity
+                    prev_map_id = self.data.map_id
                     new_state, _ = self._parse_dps(dps)
                     self._on_cloud_success()
                     if self.uses_tuya_cloud_map:
                         activity_changed = new_state.activity != prev_activity
+                        map_changed = bool(new_state.map_id) and new_state.map_id != prev_map_id
                         if activity_changed:
                             if new_state.activity == "cleaning":
                                 brief_dock_visit = (
@@ -1320,8 +1328,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                                 if not brief_dock_visit:
                                     self._robot_trail.clear()
                                     self._robot_pixel = None
-                                    if self._map_data is not None:
-                                        self._rerender_map()
                                 self._dock_arrival_time = None
                             elif new_state.activity in ("docked", "idle"):
                                 if prev_activity == "returning" and self._dock_arrival_time is None:
@@ -1330,6 +1336,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                                     self._dock_arrival_time = None
                             elif new_state.activity == "error":
                                 self._dock_arrival_time = None
+                            if self._map_data is not None:
+                                self._rerender_map()
                         self._sync_tuya_pose_polling(
                             active=(
                                 new_state.activity in ("cleaning", "returning")
@@ -1337,7 +1345,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                             )
                         )
                         self.hass.async_create_task(
-                            self._async_refresh_tuya_cloud_map(force=activity_changed)
+                            self._async_refresh_tuya_cloud_map(
+                                force=activity_changed or map_changed
+                            )
                         )
                     return new_state
             except Exception as e:

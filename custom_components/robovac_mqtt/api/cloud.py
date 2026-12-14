@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -57,6 +58,7 @@ class EufyLogin:
         self.eufy_api_devices: list[dict[str, Any]] = []
         self.tuya_client: TuyaCloudClient | None = None
         self._eufy_user_id: str | None = None
+        self._tuya_relogin_lock = asyncio.Lock()
 
     async def init(self):
         _LOGGER.debug("EufyLogin.init() starting: HTTP login + device discovery")
@@ -367,6 +369,7 @@ class EufyLogin:
         """Fetch one Tuya Cloud media channel, re-logging in once if the session died."""
         if not self.tuya_client:
             raise TuyaCloudError("NO_SESSION", "no Tuya Cloud session")
+        failed_sid = self.tuya_client.sid
         try:
             return await self.tuya_client.get_media_detail(
                 device_id, map_id, sub_record_id=sub_record_id
@@ -378,8 +381,12 @@ class EufyLogin:
                 map_id,
                 e,
             )
-            self.tuya_client.sid = None
-            await self.tuya_login()
+            async with self._tuya_relogin_lock:
+                # Only re-login if another concurrent channel fetch hasn't already refreshed sid.
+                if self.tuya_client is None or self.tuya_client.sid == failed_sid:
+                    if self.tuya_client is not None:
+                        self.tuya_client.sid = None
+                    await self.tuya_login()
             if not self.tuya_client:
                 raise TuyaCloudError(
                     "NO_SESSION", "no Tuya Cloud session after re-login"
