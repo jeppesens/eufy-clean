@@ -17,7 +17,9 @@ from custom_components.robovac_mqtt.api.tuya_map import (
     decode_sc_anker_map,
     decode_sc_anker_room,
     decode_tuya_cloud_map,
+    decode_tuya_cloud_pose,
     fetch_tuya_cloud_map,
+    fetch_tuya_cloud_pose,
 )
 from custom_components.robovac_mqtt.const import TUYA_PRODUCT_MODELS, uses_tuya_cloud_map
 from custom_components.robovac_mqtt.proto.cloud import common_pb2, stream_pb2
@@ -341,3 +343,24 @@ async def test_fetch_tuya_cloud_map_tolerates_optional_channel_errors():
     assert snap is not None
     assert [r["name"] for r in snap.rooms] == ["Living Room", "Kitchen"]
     assert snap.map_data.forbidden_zones == []
+
+
+def test_decode_tuya_cloud_pose():
+    ch7 = _build_full_tuya_channels()[TUYA_MAP_CHANNEL_DYNAMIC_DATA]
+    assert decode_tuya_cloud_pose(ch7) == (5, 10, 157)
+    assert decode_tuya_cloud_pose(b"") is None
+    assert decode_tuya_cloud_pose(_frame_proto(stream_pb2.DynamicData())) is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_tuya_cloud_pose_fetches_only_channel_7():
+    channels = _build_full_tuya_channels()
+    called: list[int] = []
+
+    async def fetcher(ch: int) -> bytes:
+        called.append(ch)
+        return channels.get(ch, b"")
+
+    pose = await fetch_tuya_cloud_pose(fetcher)
+    assert pose == (5, 10, 157)
+    assert called == [TUYA_MAP_CHANNEL_DYNAMIC_DATA]

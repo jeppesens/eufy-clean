@@ -280,6 +280,20 @@ def decode_sc_anker_map(
     return map_data, map_head_id
 
 
+def decode_tuya_cloud_pose(raw: bytes) -> tuple[int, int, int] | None:
+    """Decode a Tuya Cloud Channel 7 (``DynamicData``) robot pose into ``(x, y, theta)``."""
+    if not raw:
+        return None
+    try:
+        dyn = stream_pb2.DynamicData()
+        dyn.ParseFromString(_strip_varint_frame(raw))
+        if dyn.cur_pose.x != 0 or dyn.cur_pose.y != 0 or dyn.cur_pose.theta != 0:
+            return (dyn.cur_pose.x, dyn.cur_pose.y, dyn.cur_pose.theta)
+    except (DecodeError, ValueError) as exc:
+        _LOGGER.debug("Failed to decode Tuya DynamicData (ch 7): %s", exc)
+    return None
+
+
 def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot | None:
     """Decode Tuya Cloud media.detail channels ``{2, 4, 5, 6, 7}`` into a snapshot.
 
@@ -346,13 +360,7 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
 
     # Channel 7: DynamicData (live robot Pose)
     if raw_ch7 := channels.get(TUYA_MAP_CHANNEL_DYNAMIC_DATA):
-        try:
-            dyn = stream_pb2.DynamicData()
-            dyn.ParseFromString(_strip_varint_frame(raw_ch7))
-            if dyn.cur_pose.x != 0 or dyn.cur_pose.y != 0 or dyn.cur_pose.theta != 0:
-                pose = (dyn.cur_pose.x, dyn.cur_pose.y, dyn.cur_pose.theta)
-        except (DecodeError, ValueError) as exc:
-            _LOGGER.debug("Failed to decode Tuya DynamicData (ch 7): %s", exc)
+        pose = decode_tuya_cloud_pose(raw_ch7)
 
     # Channel 2: Map (LZ4 -> zlib -> SCAnkerMap + MapInfo)
     try:
@@ -426,3 +434,11 @@ async def fetch_tuya_cloud_map(
             channels[ch] = res
 
     return decode_tuya_cloud_map(channels)
+
+
+async def fetch_tuya_cloud_pose(
+    fetcher: Callable[[int], Awaitable[bytes]],
+) -> tuple[int, int, int] | None:
+    """Fetch only Channel 7 (``DynamicData``) and decode the live robot pose."""
+    raw_pose = await fetcher(TUYA_MAP_CHANNEL_DYNAMIC_DATA)
+    return decode_tuya_cloud_pose(raw_pose)

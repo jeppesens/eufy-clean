@@ -993,3 +993,87 @@ def test_s1_pro_room_command_uses_its_model_context(mock_hass, mock_login, conne
     command = coordinator.build_device_command("room_clean", room_ids=[6, 2], map_id=7)
     rooms = decode(ModeCtrlRequest, command["152"]).select_rooms_clean.rooms
     assert [(room.id, room.order) for room in rooms] == [(6, 0), (2, 1)]
+
+
+@pytest.mark.asyncio
+async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
+    """T2278 polls only Channel 7 while active, updates heading/trail, and stops when docked."""
+    from custom_components.robovac_mqtt.proto.cloud import common_pb2, stream_pb2
+    from custom_components.robovac_mqtt.utils import encode_varint
+
+    coord = EufyCleanCoordinator(
+        mock_hass,
+        mock_login,
+        {
+            "deviceId": "dev-t2278",
+            "deviceModel": "T2278",
+            "deviceName": "L60",
+            "connection_type": "local",
+        },
+    )
+    coord._map_data = MapData(
+        raw_pixels=b"",
+        width=40,
+        height=40,
+        origin_x=-100,
+        origin_y=-100,
+        resolution=5,
+        room_pixels=bytes([1 << 2 | 2] * 1600),
+        room_outline_width=40,
+        room_outline_height=40,
+        room_names={1: "Living Room"},
+    )
+    coord._rerender_map = MagicMock()
+
+    cancel = MagicMock()
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.async_call_later",
+        return_value=cancel,
+    ) as call_later:
+        # Docked -> no pose timer scheduled
+        coord.data = VacuumState(activity="docked")
+        coord._sync_tuya_pose_polling()
+        call_later.assert_not_called()
+
+        # Cleaning -> schedules 5s pose poll
+        coord.data = VacuumState(activity="cleaning")
+        coord._sync_tuya_pose_polling()
+        assert call_later.call_count == 1
+        assert coord._tuya_pose_poll_cancel is cancel
+
+        # Returning or remote control -> stays active
+        coord.data = VacuumState(activity="idle", status_code=WORK_STATE_REMOTE_CTRL)
+        coord._sync_tuya_pose_polling()
+        cancel.assert_not_called()
+
+        # Back to docked -> cancels timer
+        coord.data = VacuumState(activity="docked")
+        coord._sync_tuya_pose_polling()
+        cancel.assert_called_once()
+        assert coord._tuya_pose_poll_cancel is None
+
+    # Channel 7 pose poll updates pixel, heading (rad), trail, and triggers rerender
+    coord.data = VacuumState(activity="cleaning")
+    pose_bytes = stream_pb2.DynamicData(
+        cur_pose=common_pb2.Pose(x=0, y=0, theta=157)
+    ).SerializeToString()
+    framed = encode_varint(len(pose_bytes)) + pose_bytes
+    mock_login.get_media_detail = AsyncMock(return_value=framed)
+
+    await coord._async_poll_tuya_cloud_pose()
+    mock_login.get_media_detail.assert_awaited_once_with("dev-t2278", 7)
+    assert coord._robot_pixel == (20, 20)
+    assert coord._robot_heading == pytest.approx(1.57)
+    assert coord._robot_trail == [(20, 20)]
+    assert coord._rerender_map.call_count == 1
+
+    # Rotating in place (same pixel, new theta) still triggers rerender
+    pose_rot = stream_pb2.DynamicData(
+        cur_pose=common_pb2.Pose(x=0, y=0, theta=314)
+    ).SerializeToString()
+    mock_login.get_media_detail = AsyncMock(
+        return_value=encode_varint(len(pose_rot)) + pose_rot
+    )
+    await coord._async_poll_tuya_cloud_pose()
+    assert coord._robot_heading == pytest.approx(3.14)
+    assert coord._rerender_map.call_count == 2

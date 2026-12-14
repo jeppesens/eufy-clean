@@ -46,7 +46,11 @@ from .api.map_stream import (
 from .api.p2p.mapdata import CHANGED_MAP, CHANGED_POSE, CHANGED_ROOMS, CHANGED_ZONES
 from .api.p2p.mapimage import build_map_data, build_overlay, world_to_grid
 from .api.parser import update_state
-from .api.tuya_map import TuyaCloudMapSnapshot, fetch_tuya_cloud_map
+from .api.tuya_map import (
+    TuyaCloudMapSnapshot,
+    fetch_tuya_cloud_map,
+    fetch_tuya_cloud_pose,
+)
 from .const import (
     CONF_MAP_MAX_PX,
     CONF_NOTIFY_DESKTOP,
@@ -72,7 +76,7 @@ _CLOUD_POLL_INTERVAL = timedelta(seconds=30)
 _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
 _TUYA_CLOUD_MAP_IDLE_INTERVAL = 300.0
-_TUYA_CLOUD_MAP_ACTIVE_INTERVAL = 30.0
+_TUYA_CLOUD_POSE_POLL_INTERVAL = 5.0
 
 
 def _px_dist(a: tuple[int, int], b: tuple[int, int]) -> float:
@@ -169,6 +173,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._map_data_chan_id: int | None = None
         self._map_data: MapData | None = None
         self._robot_pixel: tuple[int, int] | None = None
+        self._robot_heading: float | None = None
         self._current_room: tuple[int | None, str | None] = (None, None)
         self._robot_trail: list[tuple[int, int]] = []
         self._dock_pixel: tuple[int, int] | None = None
@@ -186,6 +191,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._restore_p2p: dict[str, Any] | None = None
         self._last_tuya_map_fetch: float = 0.0
         self._tuya_map_fetching: bool = False
+        self._tuya_pose_poll_cancel: CALLBACK_TYPE | None = None
+        self._tuya_pose_fetching: bool = False
 
         if dps := device_info.get("dps"):
             self.data, _ = self._parse_dps(dps)
@@ -531,12 +538,11 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if not self.uses_tuya_cloud_map or self._tuya_map_fetching:
             return
         now = time.monotonic()
-        interval = (
-            _TUYA_CLOUD_MAP_ACTIVE_INTERVAL
-            if self._robot_is_moving()
-            else _TUYA_CLOUD_MAP_IDLE_INTERVAL
-        )
-        if not force and self._last_tuya_map_fetch and (now - self._last_tuya_map_fetch) < interval:
+        if (
+            not force
+            and self._last_tuya_map_fetch
+            and (now - self._last_tuya_map_fetch) < _TUYA_CLOUD_MAP_IDLE_INTERVAL
+        ):
             return
 
         self._tuya_map_fetching = True
@@ -554,6 +560,89 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         finally:
             self._tuya_map_fetching = False
 
+    def _is_tuya_cloud_pose_active(self) -> bool:
+        """Return True when a Tuya Cloud map device should poll Channel 7 live pose."""
+        return (
+            self.data.activity in ("cleaning", "returning")
+            or self.data.status_code == WORK_STATE_REMOTE_CTRL
+        )
+
+    @callback
+    def _sync_tuya_pose_polling(self, *, active: bool | None = None) -> None:
+        """Start or stop lightweight Channel 7 pose polling based on robot activity."""
+        if not self.uses_tuya_cloud_map:
+            return
+        should_poll = self._is_tuya_cloud_pose_active() if active is None else active
+        if should_poll:
+            if self._tuya_pose_poll_cancel is None:
+                self._tuya_pose_poll_cancel = async_call_later(
+                    self.hass, _TUYA_CLOUD_POSE_POLL_INTERVAL, self._on_tuya_pose_poll_timer
+                )
+        elif self._tuya_pose_poll_cancel is not None:
+            self._tuya_pose_poll_cancel()
+            self._tuya_pose_poll_cancel = None
+
+    @callback
+    def _on_tuya_pose_poll_timer(self, _now: Any) -> None:
+        """Poll Channel 7 live pose while active and reschedule."""
+        self._tuya_pose_poll_cancel = None
+        if not self._is_tuya_cloud_pose_active():
+            return
+        self.hass.async_create_task(self._async_poll_tuya_cloud_pose())
+        self._tuya_pose_poll_cancel = async_call_later(
+            self.hass, _TUYA_CLOUD_POSE_POLL_INTERVAL, self._on_tuya_pose_poll_timer
+        )
+
+    async def _async_poll_tuya_cloud_pose(self) -> None:
+        """Fetch only Channel 7 (DynamicData) to update live robot pose and heading."""
+        if (
+            not self.uses_tuya_cloud_map
+            or self._tuya_pose_fetching
+            or self._map_data is None
+        ):
+            return
+        self._tuya_pose_fetching = True
+        try:
+            pose = await fetch_tuya_cloud_pose(
+                lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)
+            )
+            if pose is not None:
+                self._apply_tuya_cloud_pose(pose)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug(
+                "Tuya Cloud pose poll failed for %s: %s", self.device_name, exc
+            )
+        finally:
+            self._tuya_pose_fetching = False
+
+    @callback
+    def _apply_tuya_cloud_pose(self, pose: tuple[int, int, int]) -> None:
+        """Apply a Channel 7 (x, y, theta) pose update and re-render if changed."""
+        rx, ry, theta = pose
+        robot_px = self._pose_to_pixel(rx, ry)
+        heading = theta / 100.0
+        if robot_px is not None:
+            if self.data.activity == "cleaning":
+                if not self._robot_trail:
+                    self._robot_trail.append(robot_px)
+                else:
+                    d = _px_dist(self._robot_trail[-1], robot_px)
+                    max_step = (
+                        max(self._map_data.width, self._map_data.height) // 10
+                        if self._map_data
+                        else 400
+                    )
+                    if 3 <= d <= max_step:
+                        self._robot_trail.append(robot_px)
+            if robot_px != self._robot_pixel or heading != self._robot_heading:
+                self._robot_pixel = robot_px
+                self._robot_heading = heading
+                self._rerender_map()
+        elif self._robot_pixel is not None:
+            self._robot_pixel = None
+            self._robot_heading = None
+            self._update_current_room()
+
     @callback
     def _apply_tuya_cloud_map(self, snapshot: TuyaCloudMapSnapshot) -> None:
         """Fold a decoded Tuya Cloud map snapshot into coordinator state and render."""
@@ -565,8 +654,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self._dock_pixel = dock_px
 
         if snapshot.pose is not None:
-            rx, ry, _theta = snapshot.pose
+            rx, ry, theta = snapshot.pose
             self._robot_pixel = self._pose_to_pixel(rx, ry)
+            self._robot_heading = theta / 100.0
 
         if snapshot.map_id:
             self._remember_map_id(snapshot.map_id)
@@ -593,6 +683,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 )
 
         self._rerender_map()
+        self._sync_tuya_pose_polling()
 
     @callback
     def _handle_mqtt_message(self, payload: bytes) -> None:
@@ -719,6 +810,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self._remember_map_id(new_state.map_id)
 
                 self.async_set_updated_data(state_to_publish)
+                self._sync_tuya_pose_polling()
 
                 # Re-render now that self.data reflects the new activity/dock state.
                 if _rerender_after_update:
@@ -1018,15 +1110,15 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 cleaning=self.data.activity == "cleaning",
             )
         else:
-            # MQTT pose stream: pixel-space robot + trail; when docked show the
-            # robot at the known dock pixel rather than its last pose.
-            robot_px = (
-                self._dock_pixel
-                if self.data.activity in ("docked", "idle") and self._dock_pixel is not None
-                else self._robot_pixel
+            # MQTT / Tuya Cloud pose stream: pixel-space robot + trail; when docked
+            # show the robot at the known dock pixel rather than its last pose.
+            docked_at_dock = (
+                self.data.activity in ("docked", "idle") and self._dock_pixel is not None
             )
+            robot_px = self._dock_pixel if docked_at_dock else self._robot_pixel
             overlay = MapOverlay(
                 robot=robot_px,
+                robot_heading=None if docked_at_dock else self._robot_heading,
                 robot_status=robot_status,
                 robot_style=robot_style,
                 dock=self._dock_pixel,
@@ -1115,6 +1207,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if self._segment_update_cancel:
             self._segment_update_cancel()
             self._segment_update_cancel = None
+        if self._tuya_pose_poll_cancel:
+            self._tuya_pose_poll_cancel()
+            self._tuya_pose_poll_cancel = None
         self._clear_error_notification()
 
     @callback
@@ -1210,6 +1305,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                     new_state, _ = self._parse_dps(dps)
                     self._on_cloud_success()
                     if self.uses_tuya_cloud_map:
+                        self._sync_tuya_pose_polling(
+                            active=(
+                                new_state.activity in ("cleaning", "returning")
+                                or new_state.status_code == WORK_STATE_REMOTE_CTRL
+                            )
+                        )
                         self.hass.async_create_task(
                             self._async_refresh_tuya_cloud_map(
                                 force=new_state.activity != self.data.activity
