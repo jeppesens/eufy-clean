@@ -40,7 +40,7 @@ from ..models import AccessoryState, VacuumState, track_received_field
 from ..proto.cloud.app_device_info_pb2 import DeviceInfo
 from ..proto.cloud.clean_param_pb2 import CleanParamRequest, CleanParamResponse
 from ..proto.cloud.clean_statistics_pb2 import CleanStatistics
-from ..proto.cloud.consumable_pb2 import ConsumableResponse
+from ..proto.cloud.consumable_pb2 import ConsumableResponse, ConsumableRuntime
 from ..proto.cloud.control_pb2 import ModeCtrlRequest
 from ..proto.cloud.error_code_pb2 import ErrorCode
 from ..proto.cloud.language_pb2 import LanguageResponse
@@ -1136,10 +1136,9 @@ def _parse_accessories(current_state: AccessoryState, value: Any) -> AccessorySt
         runtime = response.runtime
         changes: dict[str, Any] = {}
 
-        def hours(field: str) -> int:
+        def hours(duration: ConsumableRuntime.Duration) -> int:
             # MQTT firmware reports whole hours; Tuya-transport firmware (S1 Pro)
             # reports minutes in a different field.
-            duration = getattr(runtime, field)
             return round(duration.duration_min / 60) if duration.duration_min else duration.duration
 
         for field, usage in (
@@ -1152,9 +1151,23 @@ def _parse_accessories(current_state: AccessoryState, value: Any) -> AccessorySt
             ("dustbag", "dustbag_usage"),
             ("dirty_watertank", "dirty_watertank_usage"),
             ("dirty_waterfilter", "dirty_waterfilter_usage"),
+            ("sewage_tank_filter", "sewage_tank_filter_usage"),
+            ("cleaner", "cleaner_usage"),
+            ("fragrance", "fragrance_usage"),
         ):
             if runtime.HasField(field):
-                changes[usage] = hours(field)
+                changes[usage] = hours(getattr(runtime, field))
+
+        for field, usage in (
+            ("filter_mesh", "filter_maintenance_usage"),
+            ("rolling_brush", "main_brush_maintenance_usage"),
+            ("side_brush", "side_brush_maintenance_usage"),
+            ("sensor", "sensor_maintenance_usage"),
+            ("filter_tray", "filter_tray_maintenance_usage"),
+            ("dirty_water_reservoir", "dirty_water_reservoir_maintenance_usage"),
+        ):
+            if runtime.maintenance.HasField(field):
+                changes[usage] = hours(getattr(runtime.maintenance, field))
 
         return replace(current_state, **changes)
 

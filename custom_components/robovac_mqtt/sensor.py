@@ -369,9 +369,8 @@ async def async_setup_entry(
         ]
 
         # Accessory Sensors. Filter/brushes/sensor are universal; cleaning tray
-        # and mopping cloth only exist on mop-capable (novel) devices; dust bag
-        # and sewage tank filter only on models whose MODEL_ACCESSORY_MAX_LIFE
-        # entry lists them.
+        # and mopping cloth only exist on mop-capable (novel) devices; the rest
+        # only on models whose MODEL_ACCESSORY_MAX_LIFE entry lists them.
         # Novel devices only get a sensor for accessories their lifespan table
         # lists, so a new accessory added here must also be added to the table
         # of every model that has it (ACCESSORY_MAX_LIFE for models without an
@@ -393,6 +392,56 @@ async def async_setup_entry(
                 "dirty_waterfilter_usage",
                 "Sewage Tank Filter Remaining",
                 "mdi:filter-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            # The T210T's app reset clears this counter, not dirty_waterfilter (#230).
+            (
+                "sewage_tank_filter_usage",
+                "Sewage Tank Filter Remaining",
+                "mdi:filter-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "cleaner_usage",
+                "Cleaner Remaining",
+                "mdi:bottle-tonic-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            ("fragrance_usage", "Fragrance Remaining", "mdi:scent", (API_TYPE_NOVEL,)),
+            (
+                "filter_maintenance_usage",
+                "Filter Maintenance Remaining",
+                "mdi:air-filter",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "main_brush_maintenance_usage",
+                "Rolling Brush Maintenance Remaining",
+                "mdi:broom",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "side_brush_maintenance_usage",
+                "Side Brush Maintenance Remaining",
+                "mdi:broom",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "sensor_maintenance_usage",
+                "Sensor Maintenance Remaining",
+                "mdi:eye-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "filter_tray_maintenance_usage",
+                "Filter Tray Maintenance Remaining",
+                "mdi:tray",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "dirty_water_reservoir_maintenance_usage",
+                "Dirty Water Reservoir Maintenance Remaining",
+                "mdi:water-off-outline",
                 (API_TYPE_NOVEL,),
             ),
         ]

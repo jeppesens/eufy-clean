@@ -37,8 +37,22 @@ message ConsumableRuntime {
     Duration dustbag = 7;       //尘袋
     Duration dirty_watertank = 10;       //污水预存水槽
     Duration dirty_waterfilter = 11;     //污水泵滤芯
+    Duration sewage_tank_filter = 15;
 
     uint64 last_time = 20;  // 需要带上时间，单位纳秒，从1970.1.1开始的纳秒数。
+
+    Duration cleaner = 22;
+    Duration fragrance = 23;
+
+    message Maintenance {    // cleared by the app's Maintenance resets (#230)
+        Duration filter_mesh = 1;
+        Duration side_brush = 2;
+        Duration rolling_brush = 3;
+        Duration sensor = 4;
+        Duration filter_tray = 8;
+        Duration dirty_water_reservoir = 14;
+    }
+    Maintenance maintenance = 40;
 }
 
 message ConsumableResponse {
