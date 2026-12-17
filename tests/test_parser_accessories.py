@@ -22,6 +22,17 @@ def test_parse_accessories_status():
             dustbag=ConsumableRuntime.Duration(duration=70),
             dirty_watertank=ConsumableRuntime.Duration(duration=80),
             dirty_waterfilter=ConsumableRuntime.Duration(duration=90),
+            sewage_tank_filter=ConsumableRuntime.Duration(duration=100),
+            cleaner=ConsumableRuntime.Duration(duration=110),
+            fragrance=ConsumableRuntime.Duration(duration=120),
+            maintenance=ConsumableRuntime.Maintenance(
+                filter_mesh=ConsumableRuntime.Duration(duration=1),
+                rolling_brush=ConsumableRuntime.Duration(duration=2),
+                side_brush=ConsumableRuntime.Duration(duration=3),
+                sensor=ConsumableRuntime.Duration(duration=4),
+                filter_tray=ConsumableRuntime.Duration(duration=5),
+                dirty_water_reservoir=ConsumableRuntime.Duration(duration=6),
+            ),
         )
     )
 
@@ -41,6 +52,34 @@ def test_parse_accessories_status():
     assert acc.dustbag_usage == 70
     assert acc.dirty_watertank_usage == 80
     assert acc.dirty_waterfilter_usage == 90
+    assert acc.sewage_tank_filter_usage == 100
+    assert acc.cleaner_usage == 110
+    assert acc.fragrance_usage == 120
+    assert acc.filter_maintenance_usage == 1
+    assert acc.main_brush_maintenance_usage == 2
+    assert acc.side_brush_maintenance_usage == 3
+    assert acc.sensor_maintenance_usage == 4
+    assert acc.filter_tray_maintenance_usage == 5
+    assert acc.dirty_water_reservoir_maintenance_usage == 6
+
+
+def test_parse_accessories_maintenance_reset():
+    """Test that a Maintenance reset clears only its own counter."""
+    # Sent by a T210T on resetting the side brush's Maintenance countdown (#230).
+    value = (
+        "zQEKygEKBggfEBAYFRIGCB8QEBgVGgYIHxAQGBUiACoGCB8QEBgVMgYIExA5GAE6BBAlGAZa"
+        "BggTEDkYAWIGCBMQORgBagYIExA5GAF6AIoBAJIBBggGEBEYLZoBBggfEBAYFaAB2MDWncq+"
+        "uPgYqgEGCBMQORgBsgEAugEAwgJOCgYIHxAQGBUSABoGCB8QEBgVIgYIHxAQGBUyBBAlGAY6"
+        "BggfEBAYFUIASgYIExA5GAFSBggTEDkYAVoAYgYIExA5GAFqBggTEDkYAXIA"
+    )
+    state = VacuumState(accessories=AccessoryState(side_brush_maintenance_usage=31))
+
+    new_state, _ = update_state(state, {DPS_MAP["ACCESSORIES_STATUS"]: value})
+
+    acc = new_state.accessories
+    assert acc.side_brush_maintenance_usage == 0
+    assert acc.side_brush_usage == 31
+    assert acc.main_brush_maintenance_usage == 31
 
 
 def test_parse_accessories_partial():

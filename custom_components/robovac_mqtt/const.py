@@ -792,6 +792,23 @@ MODEL_ACCESSORY_MAX_LIFE = {
         "mop_usage": 60,
         "dirty_waterfilter_usage": 180,
     },
+    # Omni S2 Pro (#230): values from the app's Accessory Services list (hours
+    # left plus hours used).
+    "T210T": {
+        "filter_usage": 360,
+        "main_brush_usage": 360,
+        "side_brush_usage": 180,
+        "mop_usage": 180,
+        "sewage_tank_filter_usage": 360,
+        "cleaner_usage": 90,
+        "fragrance_usage": 60,
+        "filter_maintenance_usage": 180,
+        "main_brush_maintenance_usage": 60,
+        "side_brush_maintenance_usage": 60,
+        "sensor_maintenance_usage": 360,
+        "filter_tray_maintenance_usage": 30,
+        "dirty_water_reservoir_maintenance_usage": 30,
+    },
     # S1 Pro: roller mop, filter cleaned every 60 h, sensors every 360 h, no
     # cleaning tray. Values from the Eufy app's accessory table
     # (assets/accessory/T2080A_accessory_json.json, ``count_time`` in hours).
