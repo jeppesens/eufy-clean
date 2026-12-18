@@ -11,11 +11,13 @@ from PIL import Image
 
 from custom_components.robovac_mqtt.api.map_render import render_map
 from custom_components.robovac_mqtt.api.map_stream import MapData
+from custom_components.robovac_mqtt.api.tuya_map import TuyaCloudMapSnapshot
 from custom_components.robovac_mqtt.const import DPS_MAP, WORK_STATE_REMOTE_CTRL
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
+from custom_components.robovac_mqtt.proto.cloud import common_pb2, stream_pb2
 from custom_components.robovac_mqtt.proto.cloud.control_pb2 import ModeCtrlRequest
-from custom_components.robovac_mqtt.utils import decode
+from custom_components.robovac_mqtt.utils import decode, encode_varint
 
 # pylint: disable=redefined-outer-name
 
@@ -538,9 +540,6 @@ def test_receives_map_t2278_tuya_cloud(
 
 def test_apply_tuya_cloud_map_updates_rooms_and_renders(mock_hass, mock_login):
     """Applying a TuyaCloudMapSnapshot populates map data, rooms, dock, pose, and renders."""
-    from custom_components.robovac_mqtt.api.map_stream import MapData
-    from custom_components.robovac_mqtt.api.tuya_map import TuyaCloudMapSnapshot
-
     mock_login.tuya_client = MagicMock()
     mock_hass.async_create_task = MagicMock(side_effect=lambda coro: coro.close())
     device_info = {
@@ -998,9 +997,6 @@ def test_s1_pro_room_command_uses_its_model_context(mock_hass, mock_login, conne
 @pytest.mark.asyncio
 async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
     """T2278 polls pose (ch 7) and path (ch 3) while active and stops when docked."""
-    from custom_components.robovac_mqtt.proto.cloud import common_pb2, stream_pb2
-    from custom_components.robovac_mqtt.utils import encode_varint
-
     coord = EufyCleanCoordinator(
         mock_hass,
         mock_login,
@@ -1113,8 +1109,6 @@ async def test_t2278_map_switch_clears_stale_overlays_and_queues_forced_refresh(
     mock_hass, mock_login
 ):
     """Map switch clears stale trail/dock/pose/rooms; forced refresh during fetch queues one retry."""
-    from custom_components.robovac_mqtt.api.tuya_map import TuyaCloudMapSnapshot
-
     mock_login.tuya_client = MagicMock()
     created_coros = []
 

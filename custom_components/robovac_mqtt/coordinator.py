@@ -8,6 +8,7 @@ import math
 import time
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from typing import Any
 
 from homeassistant.components.persistent_notification import (
@@ -680,7 +681,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return
         self._tuya_pose_fetching = True
         try:
-            fetcher = lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)  # noqa: E731
+            fetcher = partial(self.eufy_login.get_media_detail, self.device_id)
             pose_res, path_res = await asyncio.gather(
                 fetch_tuya_cloud_pose(fetcher),
                 fetch_tuya_cloud_path(fetcher),

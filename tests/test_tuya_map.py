@@ -312,7 +312,7 @@ def test_decode_tuya_cloud_map_only_channel_2():
     snap = decode_tuya_cloud_map(channels)
     assert snap is not None
     assert snap.map_id == 1
-    assert snap.rooms == []
+    assert not snap.rooms
     assert snap.pose is None
     png = render_map(snap.map_data, max_px=128)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
@@ -462,8 +462,8 @@ def test_decode_tuya_cloud_path_sign_magnitude_and_flags():
         (-15, -45, 0x00),   # CompletePath.SWEEP (0)
         (50, 60, 0x10),     # CompletePath.SWEEP (0) | _PATH_NEW forced after HIDE
     ]
-    assert decode_tuya_cloud_path(b"") == []
-    assert decode_tuya_cloud_path(b"\x00\x01") == []
+    assert not decode_tuya_cloud_path(b"")
+    assert not decode_tuya_cloud_path(b"\x00\x01")
 
 
 @pytest.mark.asyncio
