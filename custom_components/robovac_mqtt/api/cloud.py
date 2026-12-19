@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from typing import Any
 
 from ..const import (
@@ -17,6 +19,9 @@ from .http import EufyHTTPClient
 from .tuya_cloud import TuyaCloudClient, TuyaCloudError
 
 _LOGGER = logging.getLogger(__name__)
+
+# Seconds between Tuya re-logins caused by a failing map channel.
+_MEDIA_RELOGIN_INTERVAL = 300.0
 
 
 def _is_scalar_state_value(value: Any) -> bool:
@@ -57,6 +62,8 @@ class EufyLogin:
         self.eufy_api_devices: list[dict[str, Any]] = []
         self.tuya_client: TuyaCloudClient | None = None
         self._eufy_user_id: str | None = None
+        self._tuya_relogin_lock = asyncio.Lock()
+        self._next_media_relogin = 0.0
 
     async def init(self):
         _LOGGER.debug("EufyLogin.init() starting: HTTP login + device discovery")
@@ -358,6 +365,45 @@ class EufyLogin:
                 raise TuyaCloudError("NO_SESSION", "no Tuya Cloud session after re-login") from e
             return await self.tuya_client.get_rtc_config(device_id)
 
+    async def get_media_detail(
+        self,
+        device_id: str,
+        map_id: int | str,
+        sub_record_id: str = "1",
+    ) -> bytes:
+        """Fetch one Tuya Cloud media channel, re-logging in if the session died.
+
+        Maps are polled every few seconds on a session shared with the account's
+        other Tuya robots, so the current session is kept until a login replaces
+        it, and a failing channel cannot cause a login on every poll.
+        """
+        client = self.tuya_client
+        if not client:
+            raise TuyaCloudError("NO_SESSION", "no Tuya Cloud session")
+        try:
+            return await client.get_media_detail(
+                device_id, map_id, sub_record_id=sub_record_id
+            )
+        except TuyaCloudError as e:
+            async with self._tuya_relogin_lock:
+                # Skipped when another caller already replaced the client.
+                if self.tuya_client is client:
+                    now = time.monotonic()
+                    if now < self._next_media_relogin:
+                        raise
+                    self._next_media_relogin = now + _MEDIA_RELOGIN_INTERVAL
+                    _LOGGER.debug(
+                        "Tuya media detail %s/%s failed: %s; attempting re-login",
+                        device_id,
+                        map_id,
+                        e,
+                    )
+                    await self.tuya_login()
+            client = self.tuya_client or client
+            return await client.get_media_detail(
+                device_id, map_id, sub_record_id=sub_record_id
+            )
+
     async def getCloudDevice(self, device_id: str) -> dict[str, Any] | None:
         """Poll a cloud device's DPS via Tuya Cloud API.
 
@@ -416,6 +462,10 @@ class EufyLogin:
     async def getMqttDevice(self, deviceId: str):
         devices = await self.eufyApi.get_device_list()
         return next((d for d in devices if d.get("device_sn") == deviceId), None)
+
+    async def get_voice_packages(self, device_id: str) -> list[dict[str, Any]]:
+        """Fetch per-device voice packs from Eufy Cloud."""
+        return await self.eufyApi.get_voice_packages(device_id)
 
     @staticmethod
     def checkApiType(dps: dict):

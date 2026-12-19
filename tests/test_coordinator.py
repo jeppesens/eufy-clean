@@ -11,11 +11,14 @@ from PIL import Image
 
 from custom_components.robovac_mqtt.api.map_render import render_map
 from custom_components.robovac_mqtt.api.map_stream import MapData
+from custom_components.robovac_mqtt.api.tuya_cloud import TuyaCloudError
+from custom_components.robovac_mqtt.api.tuya_map import TuyaCloudMapSnapshot
 from custom_components.robovac_mqtt.const import DPS_MAP, WORK_STATE_REMOTE_CTRL
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
+from custom_components.robovac_mqtt.proto.cloud import common_pb2, stream_pb2
 from custom_components.robovac_mqtt.proto.cloud.control_pb2 import ModeCtrlRequest
-from custom_components.robovac_mqtt.utils import decode
+from custom_components.robovac_mqtt.utils import decode, encode_varint
 
 # pylint: disable=redefined-outer-name
 
@@ -511,6 +514,84 @@ def test_receives_map(mock_hass, mock_login, connection_type, has_p2p, expected)
     assert coordinator.receives_map is expected
 
 
+@pytest.mark.parametrize(
+    ("connection_type", "has_tuya_client", "expected"),
+    [
+        ("cloud", True, True),
+        ("local", True, True),
+        ("cloud", False, False),
+        ("mqtt", True, True),
+    ],
+)
+def test_receives_map_t2278_tuya_cloud(
+    mock_hass, mock_login, connection_type, has_tuya_client, expected
+):
+    """T2278 receives maps via Tuya Cloud media.detail when a Tuya session exists."""
+    mock_login.tuya_client = MagicMock() if has_tuya_client else None
+    device_info = {
+        "deviceId": "dev_t2278",
+        "deviceModel": "T2278",
+        "deviceName": "L60 Hybrid SES",
+        "apiType": "novel",
+        "connection_type": connection_type,
+    }
+    coordinator = EufyCleanCoordinator(mock_hass, mock_login, device_info)
+    assert coordinator.receives_map is expected
+
+
+def test_apply_tuya_cloud_map_updates_rooms_and_renders(mock_hass, mock_login):
+    """Applying a TuyaCloudMapSnapshot populates map data, rooms, dock, pose, and renders."""
+    mock_login.tuya_client = MagicMock()
+    mock_hass.async_create_task = MagicMock(side_effect=lambda coro: coro.close())
+    device_info = {
+        "deviceId": "dev_t2278",
+        "deviceModel": "T2278",
+        "deviceName": "L60 Hybrid SES",
+        "apiType": "novel",
+        "connection_type": "cloud",
+    }
+    coordinator = EufyCleanCoordinator(mock_hass, mock_login, device_info)
+    coordinator._rerender_map = MagicMock()
+    coordinator.async_set_updated_data = MagicMock(
+        side_effect=lambda s: setattr(coordinator, "data", s)
+    )
+
+    md = MapData(
+        raw_pixels=b"",
+        width=20,
+        height=20,
+        origin_x=0,
+        origin_y=0,
+        resolution=5,
+        room_pixels=bytes([(1 << 2) | 2]) * 400,
+        room_outline_width=20,
+        room_outline_height=20,
+        room_names={1: "Living Room", 2: "Kitchen"},
+    )
+    snap = TuyaCloudMapSnapshot(
+        map_data=md,
+        map_id=3,
+        map_name="Downstairs",
+        rooms=[{"id": 1, "name": "Living Room"}, {"id": 2, "name": "Kitchen"}],
+        docks=[(10, 15, 0)],
+        pose=(20, 25, 90),
+    )
+
+    with patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
+        coordinator._apply_tuya_cloud_map(snap)
+
+    assert coordinator._map_data is md
+    assert coordinator._dock_pixel == (2, 3)
+    assert coordinator._robot_pixel == (4, 5)
+    assert coordinator.data.map_id == 3
+    assert coordinator.data.rooms == [
+        {"id": 1, "name": "Living Room"},
+        {"id": 2, "name": "Kitchen"},
+    ]
+    assert coordinator.last_seen_maps[3] == "Downstairs"
+    coordinator._rerender_map.assert_called_once()
+
+
 def test_build_device_command_legacy(mock_hass, mock_login):
     """build_device_command should use legacy builder for legacy api_type."""
     device_info = {
@@ -912,3 +993,525 @@ def test_s1_pro_room_command_uses_its_model_context(mock_hass, mock_login, conne
     command = coordinator.build_device_command("room_clean", room_ids=[6, 2], map_id=7)
     rooms = decode(ModeCtrlRequest, command["152"]).select_rooms_clean.rooms
     assert [(room.id, room.order) for room in rooms] == [(6, 0), (2, 1)]
+
+
+@pytest.mark.asyncio
+async def test_t2278_pose_polling_lifecycle_and_heading(mock_hass, mock_login):
+    """T2278 polls pose (ch 7) and path (ch 3) while active and stops when docked."""
+    coord = EufyCleanCoordinator(
+        mock_hass,
+        mock_login,
+        {
+            "deviceId": "dev-t2278",
+            "deviceModel": "T2278",
+            "deviceName": "L60",
+            "connection_type": "local",
+        },
+    )
+    coord._map_data = MapData(
+        raw_pixels=b"",
+        width=40,
+        height=40,
+        origin_x=-100,
+        origin_y=-100,
+        resolution=5,
+        room_pixels=bytes([1 << 2 | 2] * 1600),
+        room_outline_width=40,
+        room_outline_height=40,
+        room_names={1: "Living Room"},
+    )
+    coord._rerender_map = MagicMock()
+
+    cancel = MagicMock()
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.async_call_later",
+        return_value=cancel,
+    ) as call_later:
+        # Docked -> no pose timer scheduled
+        coord.data = VacuumState(activity="docked")
+        coord._sync_tuya_pose_polling()
+        call_later.assert_not_called()
+
+        # Cleaning -> schedules 5s pose poll
+        coord.data = VacuumState(activity="cleaning")
+        coord._sync_tuya_pose_polling()
+        assert call_later.call_count == 1
+        assert coord._tuya_pose_poll_cancel is cancel
+
+        # Returning or remote control -> stays active
+        coord.data = VacuumState(activity="idle", status_code=WORK_STATE_REMOTE_CTRL)
+        coord._sync_tuya_pose_polling()
+        cancel.assert_not_called()
+
+        # Back to docked -> cancels timer
+        coord.data = VacuumState(activity="docked")
+        coord._sync_tuya_pose_polling()
+        cancel.assert_called_once()
+        assert coord._tuya_pose_poll_cancel is None
+
+    # Channel 7 pose poll updates pixel, heading (rad), trail, and triggers rerender
+    coord.data = VacuumState(activity="cleaning")
+    pose_bytes = stream_pb2.DynamicData(
+        cur_pose=common_pb2.Pose(x=0, y=0, theta=157)
+    ).SerializeToString()
+    framed = encode_varint(len(pose_bytes)) + pose_bytes
+    # No Channel 3 path yet, so the trail is built from the polled poses.
+    channels = {7: framed, 3: b""}
+    mock_login.get_media_detail = AsyncMock(side_effect=lambda _dev, ch: channels[ch])
+
+    await coord._async_poll_tuya_cloud_pose()
+    assert sorted(c.args for c in mock_login.get_media_detail.await_args_list) == [
+        ("dev-t2278", 3),
+        ("dev-t2278", 7),
+    ]
+    assert coord._robot_pixel == (20, 20)
+    assert coord._robot_heading == pytest.approx(1.57)
+    assert coord._robot_trail == [(20, 20)]
+    assert coord._rerender_map.call_count == 1
+
+    # Rotating in place (same pixel, new theta) still triggers rerender
+    pose_rot = stream_pb2.DynamicData(
+        cur_pose=common_pb2.Pose(x=0, y=0, theta=314)
+    ).SerializeToString()
+    channels[7] = encode_varint(len(pose_rot)) + pose_rot
+    await coord._async_poll_tuya_cloud_pose()
+    assert coord._robot_heading == pytest.approx(3.14)
+    assert coord._rerender_map.call_count == 2
+
+    # Relocating far away (> max_step) restarts the trail instead of freezing it
+    coord._apply_tuya_cloud_pose((90, 90, 0))  # pixel (38, 38), dist ~25.5 > 40//3=13
+    assert coord._robot_trail == [(38, 38)]
+    coord._apply_tuya_cloud_pose((70, 90, 0))  # pixel (34, 38), dist 4 <= 13
+    assert coord._robot_trail == [(38, 38), (34, 38)]
+
+    # Cloud polling clears the trail when a new clean starts after error -> docked
+    coord.connection_type = "cloud"
+    coord.data = VacuumState(activity="error")
+    mock_login.getCloudDevice = AsyncMock(return_value={"153": ""})
+    coord._parse_dps = MagicMock(return_value=(VacuumState(activity="docked"), {}))
+    coord.async_refresh_tuya_cloud_map = AsyncMock()
+    await coord._async_update_data()
+    assert coord._dock_arrival_time is None
+
+    coord.data = VacuumState(activity="docked")
+    coord._parse_dps = MagicMock(return_value=(VacuumState(activity="cleaning"), {}))
+    await coord._async_update_data()
+    assert coord._robot_trail == []
+
+    # Cloud polling records dock arrival even when 30s poll skips 'returning'
+    coord.data = VacuumState(activity="cleaning")
+    coord._parse_dps = MagicMock(return_value=(VacuumState(activity="docked"), {}))
+    await coord._async_update_data()
+    assert coord._dock_arrival_time is not None
+
+
+@pytest.mark.asyncio
+async def test_t2278_map_switch_clears_stale_overlays_and_queues_forced_refresh(
+    mock_hass, mock_login
+):
+    """Map switch clears stale trail/dock/pose/rooms; forced refresh during fetch queues one retry."""
+    mock_login.tuya_client = MagicMock()
+    created_coros = []
+
+    def _capture_task(coro):
+        created_coros.append(coro)
+        coro.close()
+
+    mock_hass.async_create_task = MagicMock(side_effect=_capture_task)
+    coord = EufyCleanCoordinator(
+        mock_hass,
+        mock_login,
+        {
+            "deviceId": "dev-t2278",
+            "deviceModel": "T2278",
+            "deviceName": "L60",
+            "connection_type": "cloud",
+        },
+    )
+    coord._rerender_map = MagicMock()
+    coord.async_set_updated_data = MagicMock(
+        side_effect=lambda s: setattr(coord, "data", s)
+    )
+
+    md1 = MapData(
+        raw_pixels=b"",
+        width=20,
+        height=20,
+        origin_x=0,
+        origin_y=0,
+        resolution=5,
+        room_pixels=bytes([(1 << 2) | 2]) * 400,
+        room_outline_width=20,
+        room_outline_height=20,
+        room_names={1: "Living Room"},
+    )
+    snap1 = TuyaCloudMapSnapshot(
+        map_data=md1,
+        map_id=1,
+        rooms=[{"id": 1, "name": "Living Room"}],
+        docks=[(10, 15, 0)],
+        pose=(20, 25, 90),
+    )
+    with patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
+        coord._apply_tuya_cloud_map(snap1)
+    coord._robot_trail = [(4, 5), (6, 7)]
+
+    # Switch to map 2 with different origin and no docks/pose/rooms
+    md2 = MapData(
+        raw_pixels=b"",
+        width=30,
+        height=30,
+        origin_x=-50,
+        origin_y=-50,
+        resolution=5,
+        room_pixels=bytes([(1 << 2) | 2]) * 900,
+        room_outline_width=30,
+        room_outline_height=30,
+    )
+    snap2 = TuyaCloudMapSnapshot(map_data=md2, map_id=2)
+    with patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
+        coord._apply_tuya_cloud_map(snap2)
+
+    assert coord._robot_trail == []
+    assert coord._dock_pixel is None
+    assert coord._robot_pixel is None
+    assert coord._robot_heading is None
+    assert coord.data.map_id == 2
+    assert coord.data.rooms == []
+
+    # Forced refresh while a fetch is in-flight sets pending flag and schedules follow-up
+    coord._tuya_map_fetching = True
+    await coord.async_refresh_tuya_cloud_map(force=True)
+    assert coord._tuya_map_refresh_pending is True
+
+    # Reset and run real refresh path through async_add_executor_job
+    coord._tuya_map_fetching = False
+    coord._tuya_map_refresh_pending = False
+    mock_hass.async_add_executor_job = AsyncMock(return_value=snap1)
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.fetch_tuya_cloud_map_channels",
+        new_callable=AsyncMock,
+        return_value={2: b"raw"},
+    ), patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
+        await coord.async_refresh_tuya_cloud_map(force=True)
+    mock_hass.async_add_executor_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("model", "is_t2278"), [("T2278", True), ("T2080A", False)])
+async def test_cloud_voice_packs_are_t2278_only(mock_hass, mock_login, model, is_t2278):
+    """Other models keep the static voice catalog."""
+    mock_hass.async_create_task = MagicMock(side_effect=lambda coro: coro.close())
+    mock_hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
+    mock_hass.config_entries.async_get_entry.return_value.options = {}
+    coord = EufyCleanCoordinator(
+        mock_hass,
+        mock_login,
+        {
+            "deviceId": "dev",
+            "deviceModel": model,
+            "deviceName": "Vac",
+            "connection_type": "cloud",
+        },
+    )
+    coord.async_load_storage = AsyncMock()
+    coord._async_fetch_voice_packages = MagicMock()
+    await coord._initialize_cloud()
+    assert coord._async_fetch_voice_packages.called is is_t2278
+
+    coord._map_data = MapData(raw_pixels=b"", width=4, height=4)
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.render_map", return_value=b""
+    ) as render, patch(
+        "custom_components.robovac_mqtt.coordinator.async_dispatcher_send"
+    ):
+        await coord._async_rerender_map()
+    assert render.call_args.kwargs["max_px"] == 512
+
+
+@pytest.mark.asyncio
+async def test_fetch_voice_packages_builds_the_catalog(mock_hass, mock_login):
+    """Unusable packs are skipped, duplicate names get their id, failures keep the catalog."""
+    coord = _coordinator_with_map(mock_hass, mock_login, None)
+    usable = {"url": "https://example.com/v.zip", "md5": "abc"}
+    mock_login.get_voice_packages = AsyncMock(
+        return_value=[
+            {"id": "501", "name": "English", "version": "2", **usable},
+            {"id": 502, "name": "English", **usable},
+            {"id": 503, "name": "No download"},
+            {"name": "No id", **usable},
+        ]
+    )
+    await coord._async_fetch_voice_packages()
+    assert {k: v["name"] for k, v in coord.voice_catalog.items()} == {
+        501: "English",
+        502: "English (502)",
+    }
+    assert coord.voice_catalog[501]["version"] == 2
+
+    mock_login.get_voice_packages.side_effect = RuntimeError("offline")
+    await coord._async_fetch_voice_packages()
+    assert set(coord.voice_catalog) == {501, 502}
+
+
+@pytest.fixture
+def t2278(mock_hass, mock_login):
+    """A cleaning T2278 with a 40x40 map, whose channels are set per test."""
+    mock_login.tuya_client = MagicMock()
+    mock_login.get_media_detail = AsyncMock(return_value=b"")
+    mock_hass.async_create_task = MagicMock(side_effect=lambda coro: coro.close())
+    coord = EufyCleanCoordinator(
+        mock_hass,
+        mock_login,
+        {
+            "deviceId": "dev",
+            "deviceModel": "T2278",
+            "deviceName": "L60",
+            "connection_type": "cloud",
+        },
+    )
+    coord._map_data = MapData(
+        raw_pixels=b"", width=40, height=40, origin_x=-100, origin_y=-100, resolution=5
+    )
+    coord.data = VacuumState(activity="cleaning")
+    coord._rerender_map = MagicMock()
+    return coord
+
+
+_CALL_LATER = "custom_components.robovac_mqtt.coordinator.async_call_later"
+_FETCH_CHANNELS = (
+    "custom_components.robovac_mqtt.coordinator.fetch_tuya_cloud_map_channels"
+)
+
+
+def test_pose_timer_repeats_until_the_robot_stops(t2278):
+    """Each tick polls and reschedules while cleaning; once docked it ends."""
+    t2278._async_poll_tuya_cloud_pose = AsyncMock()
+    with patch(_CALL_LATER) as call_later:
+        t2278._on_tuya_pose_poll_timer(None)
+        t2278._async_poll_tuya_cloud_pose.assert_called_once()
+        call_later.assert_called_once()
+
+        t2278.data = VacuumState(activity="docked")
+        t2278._on_tuya_pose_poll_timer(None)
+        t2278._async_poll_tuya_cloud_pose.assert_called_once()
+        call_later.assert_called_once()
+    assert t2278._tuya_pose_poll_cancel is None
+
+
+@pytest.mark.asyncio
+async def test_pose_and_path_polls_fail_independently(t2278, mock_login):
+    """One failing channel does not lose the other, and the path replaces the trail."""
+    path = bytes([0, 10, 0, 20, 0x10, 0, 30, 0, 20, 0])
+    pose = stream_pb2.DynamicData(
+        cur_pose=common_pb2.Pose(x=0, y=0, theta=157)
+    ).SerializeToString()
+    channels: dict = {3: path, 7: TuyaCloudError("DENIED", "no")}
+
+    async def fetch(_dev, channel):
+        if isinstance(channels[channel], Exception):
+            raise channels[channel]
+        return channels[channel]
+
+    mock_login.get_media_detail = fetch
+    t2278._robot_trail = [(1, 1)]
+
+    await t2278._async_poll_tuya_cloud_pose()
+    assert t2278._tuya_path == [(10, 20, 0x10), (30, 20, 0)]
+    assert t2278._robot_trail == []
+    assert t2278._robot_pixel is None
+    t2278._rerender_map.assert_called_once()
+
+    channels.update({3: TuyaCloudError("DENIED", "no"), 7: pose})
+    await t2278._async_poll_tuya_cloud_pose()
+    assert t2278._robot_pixel == (20, 20)
+    assert len(t2278._tuya_path) == 2
+
+    # Without a map there is nothing to place a pose on.
+    t2278._map_data = None
+    mock_login.get_media_detail = AsyncMock()
+    await t2278._async_poll_tuya_cloud_pose()
+    mock_login.get_media_detail.assert_not_called()
+
+
+def test_pose_outside_the_map_hides_the_robot(t2278):
+    """A pose off the grid removes the marker instead of leaving it stale."""
+    t2278._robot_pixel = (3, 3)
+    assert t2278._apply_tuya_cloud_pose((9000, 0, 0)) is True
+    assert t2278._robot_pixel is None
+    assert t2278._apply_tuya_cloud_pose((9000, 0, 0)) is False
+
+
+@pytest.mark.asyncio
+async def test_failed_refresh_keeps_the_map_and_runs_the_queued_one(t2278, mock_hass):
+    """A failing fetch leaves the old map and still honours a refresh asked for meanwhile."""
+    before = t2278._map_data
+
+    async def fail(_fetcher):
+        await t2278.async_refresh_tuya_cloud_map(force=True)  # arrives mid-fetch
+        raise RuntimeError("offline")
+
+    with patch(_FETCH_CHANNELS, side_effect=fail):
+        await t2278.async_refresh_tuya_cloud_map(force=True)
+
+    assert t2278._map_data is before
+    assert t2278._tuya_map_fetching is False
+    assert t2278._tuya_map_refresh_pending is False
+    mock_hass.async_create_task.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_unforced_refresh_waits_for_the_interval(t2278, mock_hass):
+    """Routine cloud polls reuse a recent map; a forced refresh does not."""
+    mock_hass.async_add_executor_job = AsyncMock(return_value=None)
+    t2278._last_tuya_map_fetch = 1000.0
+    with patch(_FETCH_CHANNELS, AsyncMock(return_value=None)) as fetch, patch(
+        "custom_components.robovac_mqtt.coordinator.time.monotonic", return_value=1001.0
+    ):
+        await t2278.async_refresh_tuya_cloud_map()
+        fetch.assert_not_called()
+        await t2278.async_refresh_tuya_cloud_map(force=True)
+        fetch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_map_fetch_finishing_after_unload_does_not_restart_polling(
+    t2278, mock_hass
+):
+    """Unloading stops the timer, and a fetch still in flight must not bring it back."""
+    cancel = MagicMock()
+    t2278._tuya_pose_poll_cancel = cancel
+    snapshot = TuyaCloudMapSnapshot(map_data=MapData(raw_pixels=b"", width=4, height=4))
+    mock_hass.async_add_executor_job = AsyncMock(return_value=snapshot)
+
+    async def unload_during_fetch(_fetcher):
+        t2278.async_shutdown_timers()
+        return {2: b"raw"}
+
+    with patch(_FETCH_CHANNELS, side_effect=unload_during_fetch) as fetch, patch(
+        _CALL_LATER
+    ) as call_later:
+        await t2278.async_refresh_tuya_cloud_map(force=True)
+        t2278._sync_tuya_pose_polling()
+        await t2278.async_refresh_tuya_cloud_map(force=True)
+
+    cancel.assert_called_once()
+    call_later.assert_not_called()
+    assert fetch.call_count == 1
+    assert t2278._tuya_pose_poll_cancel is None
+    assert t2278._map_data is not snapshot.map_data
+
+
+@pytest.mark.parametrize(
+    ("model", "connection_type", "refreshes"),
+    [("T2278", "local", True), ("T2278", "mqtt", False), ("T2351", "mqtt", False)],
+)
+def test_pushed_activity_change_refreshes_only_the_cloud_map(
+    mock_hass, mock_login, model, connection_type, refreshes
+):
+    """A pushed state change fetches a new map only where it comes from Tuya Cloud."""
+    mock_login.tuya_client = MagicMock()
+    coord = EufyCleanCoordinator(
+        mock_hass,
+        mock_login,
+        {
+            "deviceId": "dev",
+            "deviceModel": model,
+            "deviceName": "Vac",
+            "connection_type": connection_type,
+        },
+    )
+    coord.async_set_updated_data = MagicMock()
+    coord.async_refresh_tuya_cloud_map = MagicMock()
+    new_state = VacuumState(activity="cleaning")
+    coord._parse_dps = MagicMock(return_value=(new_state, {"activity": "cleaning"}))
+
+    coord._handle_mqtt_message(b'{"payload": {"data": {"153": "x"}}}')
+
+    coord.async_set_updated_data.assert_called_once()
+    assert coord.async_refresh_tuya_cloud_map.called is refreshes
+
+
+@pytest.mark.asyncio
+async def test_cloud_path_is_drawn_in_grid_coordinates(t2278, mock_hass):
+    """A Channel 3 path wins over the pose trail and keeps its flags."""
+    mock_hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
+    mock_hass.config_entries.async_get_entry.return_value.options = {}
+    t2278._robot_trail = [(1, 1), (5, 5)]
+    snapshot = TuyaCloudMapSnapshot(map_data=t2278._map_data, path=[(0, 0, 16), (50, 0, 0)])
+    with patch(_CALL_LATER):
+        t2278._apply_tuya_cloud_map(snapshot)
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.render_map", return_value=b""
+    ) as render, patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
+        await t2278._async_rerender_map()
+
+    overlay = render.call_args.args[1]
+    assert overlay.path == [(20, 20, 16), (30, 20, 0)]
+    assert overlay.max_path_step_cm == 60.0
+
+
+def test_growing_map_keeps_the_cloud_path(t2278):
+    """New floor found mid-clean must not wipe the line; another map must."""
+    path = [(0, 0, 16), (50, 0, 0)]
+    t2278._tuya_path = list(path)
+    t2278.data = VacuumState(activity="cleaning", map_id=1)
+    t2278.async_set_updated_data = MagicMock()
+    grown = MapData(raw_pixels=b"", width=60, height=60, origin_x=-150, origin_y=-150)
+    with patch(_CALL_LATER):
+        t2278._apply_tuya_cloud_map(TuyaCloudMapSnapshot(map_data=grown, map_id=1))
+        assert t2278._tuya_path == path
+        t2278._apply_tuya_cloud_map(TuyaCloudMapSnapshot(map_data=grown, map_id=2))
+    assert t2278._tuya_path == []
+
+
+@pytest.mark.asyncio
+async def test_cloud_poll_error_is_not_a_dock_visit(t2278, mock_login):
+    """Going into error drops the dock arrival time, so the next clean starts a new trail."""
+    t2278._dock_arrival_time = 1.0
+    t2278.async_refresh_tuya_cloud_map = MagicMock()
+    mock_login.getCloudDevice = AsyncMock(return_value={"153": ""})
+    t2278._parse_dps = MagicMock(return_value=(VacuumState(activity="error"), {}))
+    await t2278._async_update_data()
+    assert t2278._dock_arrival_time is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "activity", "robot", "shown", "status"),
+    [
+        ("T2278", "idle", (30, 5), (30, 5), None),  # gave up on the way home
+        ("T2278", "idle", (8, 5), (5, 5), "charging"),  # asleep in the dock
+        ("T2278", "idle", None, (5, 5), "charging"),
+        ("T2278", "docked", (30, 5), (5, 5), "charging"),
+        ("T2351", "idle", (30, 5), (5, 5), "charging"),  # other models: unchanged
+    ],
+)
+async def test_idle_robot_away_from_its_dock_is_not_drawn_in_it(
+    t2278, mock_hass, model, activity, robot, shown, status
+):
+    mock_hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
+    mock_hass.config_entries.async_get_entry.return_value.options = {}
+    t2278.device_model = model
+    t2278.data = VacuumState(activity=activity, battery_level=50)
+    t2278._dock_pixel = (5, 5)
+    t2278._robot_pixel = robot
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.render_map", return_value=b""
+    ) as render, patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
+        await t2278._async_rerender_map()
+
+    overlay = render.call_args.args[1]
+    assert overlay.robot == shown
+    assert overlay.robot_status == status
+
+
+def test_docked_robot_forgets_the_pose_from_before_docking(t2278):
+    """Otherwise it would look stranded as soon as it falls asleep in the dock."""
+    t2278.data = VacuumState(activity="docked")
+    t2278._robot_pixel = (30, 5)
+    with patch(_CALL_LATER):
+        t2278._apply_tuya_cloud_map(
+            TuyaCloudMapSnapshot(map_data=t2278._map_data, docks=[(0, 0, 0)])
+        )
+    assert t2278._robot_pixel == t2278._dock_pixel == (20, 20)

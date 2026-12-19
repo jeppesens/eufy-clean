@@ -36,6 +36,7 @@ from custom_components.robovac_mqtt.proto.cloud.control_pb2 import (
     RemoteCtrl,
     SelectRoomsClean,
 )
+from custom_components.robovac_mqtt.proto.cloud.language_pb2 import LanguageRequest
 from custom_components.robovac_mqtt.proto.cloud.map_edit_pb2 import MapEditRequest
 from custom_components.robovac_mqtt.proto.cloud.multi_maps_pb2 import (
     MultiMapsManageRequest,
@@ -332,6 +333,25 @@ def test_build_set_voice_command_known():
 def test_build_set_voice_command_unknown():
     """Unknown voice set_id returns an empty dict (no command sent)."""
     assert not build_set_voice_command(9999)
+
+
+def test_set_voice_encodes_the_cloud_voice_pack():
+    """A cloud voice pack is sent as is, even for an id outside VOICE_CATALOG."""
+    pack = {"id": 501, "url": "https://example.com/es.zip", "md5": "abc", "version": 3, "size": 42}
+    result = build_command("set_voice", set_id=501, voice_pack=pack)
+    desc = decode(LanguageRequest, result[DPS_MAP["VOICE_LANGUAGE"]]).desc
+    assert (desc.set_id, desc.url, desc.md5, desc.version, desc.size) == (
+        501,
+        "https://example.com/es.zip",
+        "abc",
+        3,
+        42,
+    )
+
+
+def test_set_voice_with_an_incomplete_pack_uses_the_static_catalog():
+    """Without a url and md5 the pack is unusable."""
+    assert build_set_voice_command(1201, {"id": 1201}) == build_set_voice_command(1201)
 
 
 def test_build_command_volume_novel_dispatch():

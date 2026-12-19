@@ -8,6 +8,7 @@ import pytest
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.robovac_mqtt.const import VOICE_CATALOG
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
 from custom_components.robovac_mqtt.select import (
@@ -20,6 +21,7 @@ from custom_components.robovac_mqtt.select import (
     RoomSelectEntity,
     SceneSelectEntity,
     SuctionLevelSelectEntity,
+    VoiceSelectEntity,
     WaterLevelSelectEntity,
     async_setup_entry,
 )
@@ -478,3 +480,56 @@ async def test_height_detection_select_sends_and_reflects_the_mode():
     coordinator.build_device_command.assert_called_once_with("set_height_detection", mode="Free")
     await entity.async_select_option("Turbo")  # unsupported: ignored
     assert coordinator.build_device_command.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_cloud", [True, False])
+async def test_voice_select_prefers_the_cloud_catalog(mock_coordinator, from_cloud):
+    """Cloud voice packs replace the static list; without them the static list is used."""
+    if from_cloud:
+        set_id, label = 501, "Español"
+        pack = {"id": set_id, "name": label, "url": "https://example.com/es", "md5": "ab"}
+        mock_coordinator.voice_catalog = {set_id: pack}
+        labels = [label]
+    else:
+        set_id, label, pack = 1201, VOICE_CATALOG[1201][0], None
+        mock_coordinator.voice_catalog = {}
+        labels = [name for name, _ in VOICE_CATALOG.values()]
+    mock_coordinator.data.voice_set_id = set_id
+    entity = VoiceSelectEntity(mock_coordinator)
+    entity.hass = MagicMock()
+    entity.async_write_ha_state = MagicMock()
+
+    assert entity.options == labels
+    assert entity.current_option == label
+    await entity.async_select_option(label)
+    mock_coordinator.build_device_command.assert_called_once_with(
+        "set_voice", set_id=set_id, voice_pack=pack
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "dock_cfg", "available"),
+    [
+        ("T2351", {}, False),
+        ("T2351", {"collectdust_v2": {}}, True),  # other models: any dock config will do
+        ("T2278", {"collectdust_v2": {}}, False),
+        ("T2278", {"wash": {}, "dry": {}}, True),
+    ],
+)
+async def test_wash_dry_selects_gated_on_t2278_only(
+    mock_coordinator, model, dock_cfg, available
+):
+    """Wash/dry selects wait for their own dock config field on the T2278 only."""
+    mock_coordinator.connection_type = "mqtt"
+    mock_coordinator.device_model = model
+    mock_coordinator.data.dock_auto_cfg = dock_cfg
+    hass = MagicMock()
+    hass.data = {"robovac_mqtt": {"entry": {"coordinators": [mock_coordinator]}}}
+    added: list = []
+    await async_setup_entry(hass, MagicMock(entry_id="entry"), added.extend)
+
+    by_name = {e.name: e for e in added}
+    for name in ("Wash Frequency Mode", "Dry Duration"):
+        assert by_name[name].available is available

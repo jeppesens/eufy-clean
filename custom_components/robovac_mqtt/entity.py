@@ -18,6 +18,7 @@ from typing import TypeVar
 
 from homeassistant.helpers.entity import Entity
 
+from .const import DOCK_FEATURE_GATED_MODELS
 from .coordinator import EufyCleanCoordinator
 
 API_TYPE_NOVEL = "novel"
@@ -33,6 +34,15 @@ def effective_api_type(api_type: str) -> str:
     commanded as novel, mirroring api/parser.update_state dispatch.
     """
     return API_TYPE_SCALAR if api_type == API_TYPE_SCALAR else API_TYPE_NOVEL
+
+
+def dock_feature_key(coordinator: EufyCleanCoordinator, key: str) -> str | None:
+    """Return the dock auto-config ``key`` an entity must wait for, if any.
+
+    ``None`` on models outside DOCK_FEATURE_GATED_MODELS: not gated on the field.
+    """
+    model = (coordinator.device_model or "").upper()
+    return key if model in DOCK_FEATURE_GATED_MODELS else None
 
 
 def filter_supported_entities(

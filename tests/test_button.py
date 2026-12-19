@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.robovac_mqtt.button import RoboVacButton
+from custom_components.robovac_mqtt.button import RoboVacButton, async_setup_entry
 from custom_components.robovac_mqtt.models import VacuumState
 from custom_components.robovac_mqtt.proto.cloud.consumable_pb2 import (
     ConsumableRequest,
@@ -67,3 +67,29 @@ async def test_button_reset_accessory(mock_coordinator):
         "reset_accessory", reset_type=ConsumableRequest.FILTER_MESH
     )
     mock_coordinator.async_send_command.assert_called_with({"cmd": "val"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "dock_cfg", "available"),
+    [
+        ("T2351", {}, True),  # other models: not gated on the dock config
+        ("T2278", {}, False),
+        ("T2278", {"wash": {}, "dry": {}}, True),
+    ],
+)
+async def test_wash_dry_buttons_gated_on_t2278_only(
+    mock_coordinator, model, dock_cfg, available
+):
+    """Wash/dry buttons wait for the dock's auto config on the T2278 only."""
+    mock_coordinator.device_model = model
+    mock_coordinator.last_update_success = True
+    mock_coordinator.data.dock_auto_cfg = dock_cfg
+    hass = MagicMock()
+    hass.data = {"robovac_mqtt": {"entry": {"coordinators": [mock_coordinator]}}}
+    added: list = []
+    await async_setup_entry(hass, MagicMock(entry_id="entry"), added.extend)
+
+    by_name = {e.name: e for e in added}
+    for name in ("Dry Mop", "Wash Mop", "Stop Dry Mop"):
+        assert by_name[name].available is available

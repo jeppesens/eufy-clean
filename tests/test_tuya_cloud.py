@@ -312,6 +312,106 @@ async def test_get_device_not_found():
     assert result is None
 
 
+# ── Media detail (Tuya Cloud map channels) ─────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_single_page():
+    """get_media_detail decodes hex chunks from a single page."""
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    client.sid = "test_sid"
+
+    with patch.object(
+        client,
+        "request",
+        new_callable=AsyncMock,
+        return_value={"dataList": ["dead", "beef"], "hasNext": False},
+    ) as mock_req:
+        raw = await client.get_media_detail("dev1", 2)
+
+    assert raw == b"\xde\xad\xbe\xef"
+    mock_req.assert_called_once_with(
+        "tuya.m.device.media.detail",
+        data={
+            "devId": "dev1",
+            "mapId": "2",
+            "start": "0",
+            "size": 3000,
+            "datatype": "0",
+            "subRecordId": "1",
+        },
+        version="3.0",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_paginated():
+    """get_media_detail follows startRow pagination while hasNext is True."""
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    client.sid = "test_sid"
+
+    pages = [
+        {"dataList": ["0102"], "hasNext": True, "startRow": "row2"},
+        {"dataList": ["0304", "0506"], "hasNext": False, "startRow": ""},
+    ]
+    with patch.object(
+        client, "request", new_callable=AsyncMock, side_effect=pages
+    ) as mock_req:
+        raw = await client.get_media_detail("dev1", 4, sub_record_id="2")
+
+    assert raw == b"\x01\x02\x03\x04\x05\x06"
+    assert mock_req.call_count == 2
+    assert mock_req.call_args_list[0].kwargs["data"]["start"] == "0"
+    assert mock_req.call_args_list[0].kwargs["data"]["subRecordId"] == "2"
+    assert mock_req.call_args_list[1].kwargs["data"]["start"] == "row2"
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_empty():
+    """Empty or None result returns empty bytes."""
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    client.sid = "test_sid"
+
+    with patch.object(client, "request", new_callable=AsyncMock, return_value=None):
+        assert await client.get_media_detail("dev1", 2) == b""
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_stops_on_repeated_start_row():
+    """Guard against infinite loops if the API repeats startRow."""
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    client.sid = "test_sid"
+
+    with patch.object(
+        client,
+        "request",
+        new_callable=AsyncMock,
+        return_value={"dataList": ["aabb"], "hasNext": True, "startRow": "0"},
+    ) as mock_req:
+        raw = await client.get_media_detail("dev1", 2)
+
+    assert raw == b"\xaa\xbb"
+    assert mock_req.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_stops_on_none_start_row():
+    """Guard against sending 'None' as start when API returns startRow=None."""
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    client.sid = "test_sid"
+
+    with patch.object(
+        client,
+        "request",
+        new_callable=AsyncMock,
+        return_value={"dataList": ["ccdd"], "hasNext": True, "startRow": None},
+    ) as mock_req:
+        raw = await client.get_media_detail("dev1", 2)
+
+    assert raw == b"\xcc\xdd"
+    assert mock_req.call_count == 1
+
+
 # ── Login flow ──────────────────────────────────────────────────────
 
 
@@ -600,3 +700,16 @@ def test_encrypt_password_matches_upstream_js(case):
         f"encrypt_password mismatch for {case['name']}: "
         f"Python={result}, JS={case['expected_hex']}"
     )
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_stops_at_the_page_cap(caplog):
+    """An API that always reports another page cannot keep the fetch running."""
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    pages = ({"dataList": ["aa"], "hasNext": True, "startRow": f"r{i}"} for i in range(99))
+    with patch.object(client, "request", AsyncMock(side_effect=pages)) as mock_req:
+        raw = await client.get_media_detail("dev1", 2)
+
+    assert raw == b"\xaa" * 32
+    assert mock_req.await_count == 32
+    assert "pagination cap" in caplog.text

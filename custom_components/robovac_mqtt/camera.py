@@ -31,7 +31,7 @@ async def async_setup_entry(
     coordinators: list[EufyCleanCoordinator] = data["coordinators"]
     entities = []
     for coordinator in coordinators:
-        # A map only arrives over Eufy MQTT or the local P2P feed.
+        # A map arrives over Eufy MQTT, the local P2P feed, or Tuya Cloud media.detail.
         if coordinator.receives_map:
             entities.extend(
                 filter_supported_entities(coordinator, [EufyMapCamera(coordinator)])
@@ -141,6 +141,12 @@ class EufyMapCamera(CoordinatorEntity[EufyCleanCoordinator], Camera):
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
         return self.coordinator.map_image
+
+    async def async_update(self) -> None:
+        """Force a full Tuya Cloud map refresh on homeassistant.update_entity."""
+        if self.coordinator.uses_tuya_cloud_map:
+            await self.coordinator.async_refresh_tuya_cloud_map(force=True)
+        await super().async_update()
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

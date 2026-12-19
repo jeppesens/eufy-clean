@@ -29,7 +29,12 @@ from .const import (
     VOICE_CATALOG,
 )
 from .coordinator import EufyCleanCoordinator
-from .entity import API_TYPE_NOVEL, API_TYPE_SCALAR, filter_supported_entities
+from .entity import (
+    API_TYPE_NOVEL,
+    API_TYPE_SCALAR,
+    dock_feature_key,
+    filter_supported_entities,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -116,6 +121,7 @@ async def async_setup_entry(
                     ),
                     _set_wash_freq_mode,
                     icon="mdi:calendar-sync",
+                    requires_key=dock_feature_key(coordinator, "wash"),
                 ),
                 DockSelectEntity(
                     coordinator,
@@ -125,6 +131,7 @@ async def async_setup_entry(
                     _get_dry_duration,
                     _set_dry_duration,
                     icon="mdi:timer-sand",
+                    requires_key=dock_feature_key(coordinator, "dry"),
                 ),
                 DockSelectEntity(
                     coordinator,
@@ -250,10 +257,12 @@ class DockSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
         getter: Callable[[dict[str, Any]], str],
         setter: Callable[[dict[str, Any], str], None],
         icon: str | None = None,
+        requires_key: str | None = None,
     ) -> None:
         """Initialize the dock select entity."""
         super().__init__(coordinator)
         self._id_suffix = id_suffix
+        self._requires_key = requires_key
         self._getter = getter
         self._setter = setter
         self._attr_options = options
@@ -281,7 +290,12 @@ class DockSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
     @property
     def available(self) -> bool:
         """Return whether the entity is available."""
-        return super().available and bool(self.coordinator.data.dock_auto_cfg)
+        cfg = self.coordinator.data.dock_auto_cfg
+        if not cfg:
+            return False
+        if self._requires_key and self._requires_key not in cfg:
+            return False
+        return super().available
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
@@ -802,19 +816,41 @@ class VoiceSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
         return super().available and "voice" in self.coordinator.data.received_fields
 
     @property
+    def options(self) -> list[str]:
+        """Return the available voice pack labels for this device."""
+        if catalog := self.coordinator.voice_catalog:
+            return [entry["name"] for entry in catalog.values()]
+        return _VOICE_OPTIONS
+
+    @property
     def current_option(self) -> str | None:
         """Return the label for the current voice pack."""
-        entry = VOICE_CATALOG.get(self.coordinator.data.voice_set_id)
+        sid = self.coordinator.data.voice_set_id
+        if catalog := self.coordinator.voice_catalog:
+            if pack := catalog.get(sid):
+                return pack["name"]
+        entry = VOICE_CATALOG.get(sid)
         return entry[0] if entry else None
 
     async def async_select_option(self, option: str) -> None:
         """Change the active voice pack."""
-        set_id = _VOICE_LABEL_TO_SET_ID.get(option)
+        pack: dict[str, Any] | None = None
+        set_id: int | None = None
+        if catalog := self.coordinator.voice_catalog:
+            for sid, entry in catalog.items():
+                if entry["name"] == option:
+                    set_id = sid
+                    pack = entry
+                    break
+        if set_id is None:
+            set_id = _VOICE_LABEL_TO_SET_ID.get(option)
         if set_id is None:
             _LOGGER.warning("Unknown voice option '%s'", option)
             return
 
-        command = self.coordinator.build_device_command("set_voice", set_id=set_id)
+        command = self.coordinator.build_device_command(
+            "set_voice", set_id=set_id, voice_pack=pack
+        )
         if not command:
             return
 

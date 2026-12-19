@@ -13,7 +13,12 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import EufyCleanCoordinator
-from .entity import API_TYPE_NOVEL, API_TYPE_SCALAR, filter_supported_entities
+from .entity import (
+    API_TYPE_NOVEL,
+    API_TYPE_SCALAR,
+    dock_feature_key,
+    filter_supported_entities,
+)
 from .proto.cloud.consumable_pb2 import ConsumableRequest
 
 _LOGGER = logging.getLogger(__name__)
@@ -79,6 +84,13 @@ _ACCESSORY_RESET_BUTTONS: list[
 PARALLEL_UPDATES = 1
 
 
+def _dock_reports(key: str | None) -> Callable[[EufyCleanCoordinator], bool] | None:
+    """Availability check for a dock auto-config field; None = always available."""
+    if key is None:
+        return None
+    return lambda c: key in c.data.dock_auto_cfg
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: ConfigEntry,
@@ -110,6 +122,7 @@ async def async_setup_entry(
                 "Dry Mop",
                 "_dry_mop",
                 "go_dry",
+                available_fn=_dock_reports(dock_feature_key(coordinator, "dry")),
                 supported_api_types=(API_TYPE_NOVEL,),
             ),
             RoboVacButton(
@@ -117,6 +130,7 @@ async def async_setup_entry(
                 "Wash Mop",
                 "_wash_mop",
                 "go_selfcleaning",
+                available_fn=_dock_reports(dock_feature_key(coordinator, "wash")),
                 supported_api_types=(API_TYPE_NOVEL,),
             ),
             RoboVacButton(
@@ -131,6 +145,7 @@ async def async_setup_entry(
                 "Stop Dry Mop",
                 "_stop_dry_mop",
                 "stop_dry",
+                available_fn=_dock_reports(dock_feature_key(coordinator, "dry")),
                 supported_api_types=(API_TYPE_NOVEL,),
             ),
             # Detangle roller brush — scalar/Tuya devices only (DPS 153).

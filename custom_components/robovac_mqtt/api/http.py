@@ -14,6 +14,7 @@ from ..const import (
     EUFY_API_LOGIN_V2,
     EUFY_API_MQTT_INFO,
     EUFY_API_USER_INFO,
+    EUFY_API_VOICE_PACKAGE,
 )
 
 _REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
@@ -274,6 +275,40 @@ class EufyHTTPClient:
                 "Cloud device list (legacy) failed: status=%s", response.status
             )
             return []
+
+    async def get_voice_packages(self, device_id: str) -> list[dict[str, Any]]:
+        """Fetch available voice packs for a specific device from Eufy Cloud."""
+        if not self.session or not self.session.get("access_token"):
+            return []
+        session = self._websession
+        try:
+            async with session.get(
+                EUFY_API_VOICE_PACKAGE,
+                params={"device_id": device_id},
+                timeout=_REQUEST_TIMEOUT,
+                headers={
+                    "content-type": "application/json",
+                    "user-agent": "EufyHome-Android-3.1.3-753",
+                    "category": "Home",
+                    "token": self.session["access_token"],
+                    "openudid": self.openudid,
+                    "clienttype": "2",
+                },
+            ) as response:
+                if response.status != 200:
+                    _LOGGER.debug(
+                        "Voice package fetch failed for %s: status=%s",
+                        device_id,
+                        response.status,
+                    )
+                    return []
+                data = await response.json()
+                if isinstance(data, dict) and data.get("res_code") == 1:
+                    packs = data.get("list", [])
+                    return packs if isinstance(packs, list) else []
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Voice package fetch error for %s: %s", device_id, exc)
+        return []
 
     async def _get_home_device_list(self) -> list[dict[str, Any]]:
         """Get device list from home-api.eufylife.com (unified Eufy app endpoint)."""
