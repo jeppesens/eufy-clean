@@ -8,6 +8,7 @@ import pytest
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.robovac_mqtt.const import VOICE_CATALOG
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
 from custom_components.robovac_mqtt.select import (
@@ -20,6 +21,7 @@ from custom_components.robovac_mqtt.select import (
     RoomSelectEntity,
     SceneSelectEntity,
     SuctionLevelSelectEntity,
+    VoiceSelectEntity,
     WaterLevelSelectEntity,
     async_setup_entry,
 )
@@ -478,3 +480,29 @@ async def test_height_detection_select_sends_and_reflects_the_mode():
     coordinator.build_device_command.assert_called_once_with("set_height_detection", mode="Free")
     await entity.async_select_option("Turbo")  # unsupported: ignored
     assert coordinator.build_device_command.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_cloud", [True, False])
+async def test_voice_select_prefers_the_cloud_catalog(mock_coordinator, from_cloud):
+    """Cloud voice packs replace the static list; without them the static list is used."""
+    if from_cloud:
+        set_id, label = 501, "Español"
+        pack = {"id": set_id, "name": label, "url": "https://example.com/es", "md5": "ab"}
+        mock_coordinator.voice_catalog = {set_id: pack}
+        labels = [label]
+    else:
+        set_id, label, pack = 1201, VOICE_CATALOG[1201][0], None
+        mock_coordinator.voice_catalog = {}
+        labels = [name for name, _ in VOICE_CATALOG.values()]
+    mock_coordinator.data.voice_set_id = set_id
+    entity = VoiceSelectEntity(mock_coordinator)
+    entity.hass = MagicMock()
+    entity.async_write_ha_state = MagicMock()
+
+    assert entity.options == labels
+    assert entity.current_option == label
+    await entity.async_select_option(label)
+    mock_coordinator.build_device_command.assert_called_once_with(
+        "set_voice", set_id=set_id, voice_pack=pack
+    )

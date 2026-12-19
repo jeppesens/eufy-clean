@@ -1236,3 +1236,28 @@ def test_known_rooms_falls_back_to_map_room_names(mock_hass, mock_login):
 
     coord.data = VacuumState(rooms=[{"id": 5, "name": "Kitchen"}])
     assert coord.known_rooms == [{"id": 5, "name": "Kitchen"}]
+
+
+@pytest.mark.asyncio
+async def test_fetch_voice_packages_builds_the_catalog(mock_hass, mock_login):
+    """Unusable packs are skipped, duplicate names get their id, failures keep the catalog."""
+    coord = _coordinator_with_map(mock_hass, mock_login, None)
+    usable = {"url": "https://example.com/v.zip", "md5": "abc"}
+    mock_login.get_voice_packages = AsyncMock(
+        return_value=[
+            {"id": "501", "name": "English", "version": "2", **usable},
+            {"id": 502, "name": "English", **usable},
+            {"id": 503, "name": "No download"},
+            {"name": "No id", **usable},
+        ]
+    )
+    await coord._async_fetch_voice_packages()
+    assert {k: v["name"] for k, v in coord.voice_catalog.items()} == {
+        501: "English",
+        502: "English (502)",
+    }
+    assert coord.voice_catalog[501]["version"] == 2
+
+    mock_login.get_voice_packages.side_effect = RuntimeError("offline")
+    await coord._async_fetch_voice_packages()
+    assert set(coord.voice_catalog) == {501, 502}

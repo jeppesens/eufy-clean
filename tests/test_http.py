@@ -314,3 +314,28 @@ async def test_get_cloud_device_list_legacy_short_circuits():
 
     assert result == [{"id": "legacy_dev"}]
     assert mock_session.get.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (200, {"res_code": 1, "list": [{"id": 501}]}, [{"id": 501}]),
+        (200, {"res_code": 0, "list": [{"id": 501}]}, []),
+        (200, {"res_code": 1, "list": None}, []),
+        (500, {}, []),
+    ],
+)
+async def test_get_voice_packages(status, body, expected):
+    """Voice packs are requested per device; any failure yields an empty list."""
+    response = AsyncMock()
+    response.status = status
+    response.json = AsyncMock(return_value=body)
+    websession = _mock_websession(response)
+    client = _make_client(websession)
+    assert await client.get_voice_packages("dev") == []  # not logged in
+    websession.get.assert_not_called()
+
+    client.session = {"access_token": "tok"}
+    assert await client.get_voice_packages("dev") == expected
+    assert websession.get.call_args.kwargs["params"] == {"device_id": "dev"}
