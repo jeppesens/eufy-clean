@@ -1451,6 +1451,20 @@ async def test_cloud_path_is_drawn_in_grid_coordinates(t2278, mock_hass):
     assert overlay.max_path_step_cm == 60.0
 
 
+def test_growing_map_keeps_the_cloud_path(t2278):
+    """New floor found mid-clean must not wipe the line; another map must."""
+    path = [(0, 0, 16), (50, 0, 0)]
+    t2278._tuya_path = list(path)
+    t2278.data = VacuumState(activity="cleaning", map_id=1)
+    t2278.async_set_updated_data = MagicMock()
+    grown = MapData(raw_pixels=b"", width=60, height=60, origin_x=-150, origin_y=-150)
+    with patch(_CALL_LATER):
+        t2278._apply_tuya_cloud_map(TuyaCloudMapSnapshot(map_data=grown, map_id=1))
+        assert t2278._tuya_path == path
+        t2278._apply_tuya_cloud_map(TuyaCloudMapSnapshot(map_data=grown, map_id=2))
+    assert t2278._tuya_path == []
+
+
 @pytest.mark.asyncio
 async def test_cloud_poll_error_is_not_a_dock_visit(t2278, mock_login):
     """Going into error drops the dock arrival time, so the next clean starts a new trail."""

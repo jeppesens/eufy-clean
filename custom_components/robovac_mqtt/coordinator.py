@@ -755,7 +755,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
         if map_switched or grid_changed:
             self._robot_trail.clear()
-            self._tuya_path.clear()
+            if map_switched:
+                # The path is in world cm, so a map that merely grew keeps it.
+                self._tuya_path = []
             if not snapshot.docks:
                 self._dock_pixel = None
             if snapshot.pose is None:
