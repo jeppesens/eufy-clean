@@ -80,6 +80,8 @@ _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
 _TUYA_CLOUD_MAP_IDLE_INTERVAL = 3600.0
 _TUYA_CLOUD_POSE_POLL_INTERVAL = 5.0
+# An idle robot further than this from its dock is stranded, not asleep in it.
+_DOCK_RADIUS_CM = 75
 
 
 def _px_dist(a: tuple[int, int], b: tuple[int, int]) -> float:
@@ -772,6 +774,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             rx, ry, theta = snapshot.pose
             self._robot_pixel = self._pose_to_pixel(rx, ry)
             self._robot_heading = theta / 100.0 if self._robot_pixel is not None else None
+        if self.data.activity == "docked" and self._dock_pixel is not None:
+            # The last pose may predate docking; don't look stranded once asleep.
+            self._robot_pixel = self._dock_pixel
 
         if snapshot.map_id:
             self._remember_map_id(snapshot.map_id)
@@ -875,7 +880,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                     elif new_state.activity in ("docked", "idle") and self._robot_pixel is not None:
                         if self._dock_arrival_time is None:
                             self._dock_arrival_time = time.monotonic()
-                        if self._dock_pixel != self._robot_pixel:
+                        if self._dock_pixel != self._robot_pixel and self._rests_in_dock():
                             self._dock_pixel = self._robot_pixel
                             _LOGGER.debug("Dock position captured at %s for %s", self._dock_pixel, self.device_name)
                     # Schedule re-render after state update so _get_robot_status() sees
@@ -1192,6 +1197,23 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self.hass, f"{DOMAIN}_{self.device_id}_current_room_updated"
             )
 
+    def _rests_in_dock(self) -> bool:
+        """Return True unless a Tuya Cloud pose shows the robot idle away from its dock.
+
+        "idle" normally covers sleep/standby in the dock, but a robot that could
+        not get home reports it too. Other models are assumed to be in the dock.
+        """
+        if (
+            not self.uses_tuya_cloud_map
+            or self.data.activity == "docked"
+            or self._map_data is None
+            or self._robot_pixel is None
+            or self._dock_pixel is None
+        ):
+            return True
+        distance = _px_dist(self._robot_pixel, self._dock_pixel)
+        return distance * (self._map_data.resolution or 5) <= _DOCK_RADIUS_CM
+
     def _get_robot_status(self) -> str | None:
         """Return a status badge string for the current dock/activity state."""
         dock = self.data.dock_status
@@ -1204,7 +1226,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return "emptying"
         if dock in ("Adding clean water", "Recycling waste water", "Making disinfectant", "Cutting hair"):
             return "station"
-        if activity in ("docked", "idle"):
+        if activity in ("docked", "idle") and self._rests_in_dock():
             # "idle" covers sleep/standby while the robot rests in the dock.
             batt = self.data.battery_level
             if batt is not None and batt >= 100:
@@ -1246,7 +1268,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             # MQTT / Tuya Cloud pose stream: pixel-space robot + trail; when docked
             # show the robot at the known dock pixel rather than its last pose.
             docked_at_dock = (
-                self.data.activity in ("docked", "idle") and self._dock_pixel is not None
+                self.data.activity in ("docked", "idle")
+                and self._dock_pixel is not None
+                and self._rests_in_dock()
             )
             robot_px = self._dock_pixel if docked_at_dock else self._robot_pixel
             if self._tuya_path:

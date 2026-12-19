@@ -1460,3 +1460,44 @@ async def test_cloud_poll_error_is_not_a_dock_visit(t2278, mock_login):
     t2278._parse_dps = MagicMock(return_value=(VacuumState(activity="error"), {}))
     await t2278._async_update_data()
     assert t2278._dock_arrival_time is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "activity", "robot", "shown", "status"),
+    [
+        ("T2278", "idle", (30, 5), (30, 5), None),  # gave up on the way home
+        ("T2278", "idle", (8, 5), (5, 5), "charging"),  # asleep in the dock
+        ("T2278", "idle", None, (5, 5), "charging"),
+        ("T2278", "docked", (30, 5), (5, 5), "charging"),
+        ("T2351", "idle", (30, 5), (5, 5), "charging"),  # other models: unchanged
+    ],
+)
+async def test_idle_robot_away_from_its_dock_is_not_drawn_in_it(
+    t2278, mock_hass, model, activity, robot, shown, status
+):
+    mock_hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
+    mock_hass.config_entries.async_get_entry.return_value.options = {}
+    t2278.device_model = model
+    t2278.data = VacuumState(activity=activity, battery_level=50)
+    t2278._dock_pixel = (5, 5)
+    t2278._robot_pixel = robot
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.render_map", return_value=b""
+    ) as render, patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
+        await t2278._async_rerender_map()
+
+    overlay = render.call_args.args[1]
+    assert overlay.robot == shown
+    assert overlay.robot_status == status
+
+
+def test_docked_robot_forgets_the_pose_from_before_docking(t2278):
+    """Otherwise it would look stranded as soon as it falls asleep in the dock."""
+    t2278.data = VacuumState(activity="docked")
+    t2278._robot_pixel = (30, 5)
+    with patch(_CALL_LATER):
+        t2278._apply_tuya_cloud_map(
+            TuyaCloudMapSnapshot(map_data=t2278._map_data, docks=[(0, 0, 0)])
+        )
+    assert t2278._robot_pixel == t2278._dock_pixel == (20, 20)
