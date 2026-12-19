@@ -1194,3 +1194,45 @@ async def test_t2278_map_switch_clears_stale_overlays_and_queues_forced_refresh(
     ), patch("custom_components.robovac_mqtt.coordinator.async_call_later"):
         await coord.async_refresh_tuya_cloud_map(force=True)
     mock_hass.async_add_executor_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("model", "is_t2278"), [("T2278", True), ("T2080A", False)])
+async def test_cloud_voice_packs_are_t2278_only(mock_hass, mock_login, model, is_t2278):
+    """Other models keep the static voice catalog."""
+    mock_hass.async_create_task = MagicMock(side_effect=lambda coro: coro.close())
+    mock_hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
+    mock_hass.config_entries.async_get_entry.return_value.options = {}
+    coord = EufyCleanCoordinator(
+        mock_hass,
+        mock_login,
+        {
+            "deviceId": "dev",
+            "deviceModel": model,
+            "deviceName": "Vac",
+            "connection_type": "cloud",
+        },
+    )
+    coord.async_load_storage = AsyncMock()
+    coord._async_fetch_voice_packages = MagicMock()
+    await coord._initialize_cloud()
+    assert coord._async_fetch_voice_packages.called is is_t2278
+
+    coord._map_data = MapData(raw_pixels=b"", width=4, height=4)
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.render_map", return_value=b""
+    ) as render, patch(
+        "custom_components.robovac_mqtt.coordinator.async_dispatcher_send"
+    ):
+        await coord._async_rerender_map()
+    assert render.call_args.kwargs["max_px"] == 512
+
+
+def test_known_rooms_falls_back_to_map_room_names(mock_hass, mock_login):
+    """Rooms reported by the robot win; otherwise the cached map's names are used."""
+    md = MapData(raw_pixels=b"", width=4, height=4, room_names={2: "Hall", 0: "Bath"})
+    coord = _coordinator_with_map(mock_hass, mock_login, md)
+    assert coord.known_rooms == [{"id": 0, "name": "Bath"}, {"id": 2, "name": "Hall"}]
+
+    coord.data = VacuumState(rooms=[{"id": 5, "name": "Kitchen"}])
+    assert coord.known_rooms == [{"id": 5, "name": "Kitchen"}]

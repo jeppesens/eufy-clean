@@ -17,7 +17,12 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import EufyCleanCoordinator
-from .entity import API_TYPE_NOVEL, API_TYPE_SCALAR, filter_supported_entities
+from .entity import (
+    API_TYPE_NOVEL,
+    API_TYPE_SCALAR,
+    dock_feature_key,
+    filter_supported_entities,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,7 +70,7 @@ async def async_setup_entry(
                     == "STANDARD",
                     set_wash_cfg,
                     icon="mdi:water-sync",
-                    requires_key="wash",
+                    requires_key=dock_feature_key(coordinator, "wash"),
                 ),
                 DockSwitchEntity(
                     coordinator,

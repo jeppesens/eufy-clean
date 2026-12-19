@@ -29,7 +29,12 @@ from .const import (
     VOICE_CATALOG,
 )
 from .coordinator import EufyCleanCoordinator
-from .entity import API_TYPE_NOVEL, API_TYPE_SCALAR, filter_supported_entities
+from .entity import (
+    API_TYPE_NOVEL,
+    API_TYPE_SCALAR,
+    dock_feature_key,
+    filter_supported_entities,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -116,7 +121,7 @@ async def async_setup_entry(
                     ),
                     _set_wash_freq_mode,
                     icon="mdi:calendar-sync",
-                    requires_key="wash",
+                    requires_key=dock_feature_key(coordinator, "wash"),
                 ),
                 DockSelectEntity(
                     coordinator,
@@ -126,7 +131,7 @@ async def async_setup_entry(
                     _get_dry_duration,
                     _set_dry_duration,
                     icon="mdi:timer-sand",
-                    requires_key="dry",
+                    requires_key=dock_feature_key(coordinator, "dry"),
                 ),
                 DockSelectEntity(
                     coordinator,

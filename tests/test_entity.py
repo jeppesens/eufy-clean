@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from custom_components.robovac_mqtt.entity import (
+    dock_feature_key,
     effective_api_type,
     filter_supported_entities,
 )
@@ -57,3 +58,14 @@ def test_filter_supported_entities_missing_attribute_is_universal():
     entity = object()  # no supported_api_types attribute at all
 
     assert filter_supported_entities(coordinator, [entity]) == [entity]
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [("T2278", "wash"), ("t2278", "wash"), ("T2351", None), (None, None)],
+)
+def test_dock_feature_key_gates_only_listed_models(model, expected):
+    """Wash/dry entities wait for the dock config field on gated models only."""
+    coordinator = MagicMock()
+    coordinator.device_model = model
+    assert dock_feature_key(coordinator, "wash") == expected

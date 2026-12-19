@@ -783,6 +783,11 @@ def uses_tuya_cloud_map(model: str | None) -> bool:
     return (model or "").upper() in TUYA_CLOUD_MAP_MODELS
 
 
+# Models whose station may lack mop washing/drying: their wash/dry entities are
+# only available once the dock's auto config reports the matching field.
+DOCK_FEATURE_GATED_MODELS: Final = frozenset({"T2278"})
+
+
 # Per-model overrides of ACCESSORY_MAX_LIFE for novel devices whose app lists
 # different accessories/intervals. Only the accessories listed get a sensor.
 MODEL_ACCESSORY_MAX_LIFE = {

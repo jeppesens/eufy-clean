@@ -392,9 +392,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             await self._fall_back_to_cloud()
             return
         await self.async_load_storage()
-        if self.api_type == "novel":
-            self.hass.async_create_task(self._async_fetch_voice_packages())
         if self.uses_tuya_cloud_map:
+            self.hass.async_create_task(self._async_fetch_voice_packages())
             self._sync_tuya_pose_polling()
             self.hass.async_create_task(self.async_refresh_tuya_cloud_map(force=True))
         else:
@@ -535,8 +534,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self.client.set_on_biz_message(self._handle_biz_message)
             await self.client.connect()
             await self.async_load_storage()
-            if self.api_type == "novel":
-                self.hass.async_create_task(self._async_fetch_voice_packages())
 
         except Exception as e:
             _LOGGER.error(
@@ -552,9 +549,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             _CLOUD_POLL_INTERVAL,
         )
         await self.async_load_storage()
-        if self.api_type == "novel":
-            self.hass.async_create_task(self._async_fetch_voice_packages())
         if self.uses_tuya_cloud_map:
+            self.hass.async_create_task(self._async_fetch_voice_packages())
             self._sync_tuya_pose_polling()
             self.hass.async_create_task(self.async_refresh_tuya_cloud_map(force=True))
 
