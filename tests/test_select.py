@@ -39,7 +39,7 @@ def mock_coordinator():
     coordinator.set_active_scene = MagicMock()
     coordinator.set_active_cleaning_targets = MagicMock()
     coordinator.last_update_success = True
-    # Manual room overrides default empty — falls through to coordinator.data.rooms
+    # Manual room overrides default empty — falls through to coordinator.known_rooms
     coordinator.room_name_overrides = {}
     return coordinator
 
@@ -150,7 +150,7 @@ async def test_scene_select_entity(mock_coordinator):
 @pytest.mark.asyncio
 async def test_room_select_entity(mock_coordinator):
     """Test RoomSelectEntity."""
-    mock_coordinator.data.rooms = [
+    mock_coordinator.known_rooms = [
         {"id": 10, "name": "Kitchen"},
         {"id": 12, "name": "Living Room"},
     ]
