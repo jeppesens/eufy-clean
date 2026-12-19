@@ -1,10 +1,10 @@
 """Unit tests for the camera platform setup."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.robovac_mqtt.camera import async_setup_entry
+from custom_components.robovac_mqtt.camera import EufyMapCamera, async_setup_entry
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
 from custom_components.robovac_mqtt.models import VacuumState
 
@@ -50,3 +50,19 @@ async def test_map_camera_only_created_where_a_map_arrives(
         added_unique_ids={*expected_unique_ids, "dev_camera"},
         platform="camera",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uses_cloud_map", [True, False])
+async def test_update_entity_refreshes_only_the_cloud_map(uses_cloud_map):
+    """homeassistant.update_entity fetches the map where it has to be requested."""
+    coordinator = MagicMock(spec=EufyCleanCoordinator)
+    coordinator.device_id = "dev"
+    coordinator.uses_tuya_cloud_map = uses_cloud_map
+    coordinator.async_refresh_tuya_cloud_map = AsyncMock()
+    coordinator.async_request_refresh = AsyncMock()
+
+    await EufyMapCamera(coordinator).async_update()
+
+    assert coordinator.async_refresh_tuya_cloud_map.await_count == int(uses_cloud_map)
+    coordinator.async_request_refresh.assert_awaited_once()

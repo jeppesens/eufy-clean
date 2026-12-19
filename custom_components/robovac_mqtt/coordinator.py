@@ -195,6 +195,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._last_tuya_map_fetch: float = 0.0
         self._tuya_map_fetching: bool = False
         self._tuya_map_refresh_pending: bool = False
+        self._tuya_map_stopped = False
         self._tuya_pose_poll_cancel: CALLBACK_TYPE | None = None
         self._tuya_pose_fetching: bool = False
         self._tuya_path: list[tuple[int, int, int]] = []
@@ -284,18 +285,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             and self.connection_type in ("local", "cloud")
             and (is_s1_pro(self.device_model) or uses_tuya_cloud_map(self.device_model))
         )
-
-    @property
-    def known_rooms(self) -> list[dict[str, Any]]:
-        """Return discovered rooms from state, falling back to cached map room names."""
-        if self.data.rooms:
-            return self.data.rooms
-        if self._map_data and self._map_data.room_names:
-            return [
-                {"id": rid, "name": name}
-                for rid, name in sorted(self._map_data.room_names.items())
-            ]
-        return []
 
     @property
     def uses_tuya_cloud_map(self) -> bool:
@@ -595,7 +584,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     async def async_refresh_tuya_cloud_map(self, *, force: bool = False) -> None:
         """Fetch and decode the Tuya Cloud multi-channel map (e.g. T2278)."""
-        if not self.uses_tuya_cloud_map:
+        if not self.uses_tuya_cloud_map or self._tuya_map_stopped:
             return
         if self._tuya_map_fetching:
             if force:
@@ -619,7 +608,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 if channels
                 else None
             )
-            if snapshot is not None:
+            if snapshot is not None and not self._tuya_map_stopped:
                 self._last_tuya_map_fetch = time.monotonic()
                 self._apply_tuya_cloud_map(snapshot)
         except Exception as exc:  # noqa: BLE001
@@ -643,8 +632,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     @callback
     def _sync_tuya_pose_polling(self, *, active: bool | None = None) -> None:
-        """Start or stop lightweight Channel 7 pose polling based on robot activity."""
-        if not self.uses_tuya_cloud_map:
+        """Start or stop lightweight pose and path polling based on robot activity."""
+        if not self.uses_tuya_cloud_map or self._tuya_map_stopped:
             return
         should_poll = self._is_tuya_cloud_pose_active() if active is None else active
         if should_poll:
@@ -1354,6 +1343,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     def async_shutdown_timers(self) -> None:
         """Cancel active debounce timers (call before teardown)."""
+        # A map fetch still in flight must not start the pose timer again.
+        self._tuya_map_stopped = True
         if self._dock_idle_cancel:
             self._dock_idle_cancel()
             self._dock_idle_cancel = None

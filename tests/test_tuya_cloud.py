@@ -700,3 +700,16 @@ def test_encrypt_password_matches_upstream_js(case):
         f"encrypt_password mismatch for {case['name']}: "
         f"Python={result}, JS={case['expected_hex']}"
     )
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_stops_at_the_page_cap(caplog):
+    """An API that always reports another page cannot keep the fetch running."""
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    pages = ({"dataList": ["aa"], "hasNext": True, "startRow": f"r{i}"} for i in range(99))
+    with patch.object(client, "request", AsyncMock(side_effect=pages)) as mock_req:
+        raw = await client.get_media_detail("dev1", 2)
+
+    assert raw == b"\xaa" * 32
+    assert mock_req.await_count == 32
+    assert "pagination cap" in caplog.text

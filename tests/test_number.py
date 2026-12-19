@@ -13,6 +13,7 @@ from custom_components.robovac_mqtt.models import VacuumState
 from custom_components.robovac_mqtt.number import (
     DockNumberEntity,
     _set_wash_freq_value,
+    async_setup_entry,
 )
 
 # pylint: disable=redefined-outer-name
@@ -164,3 +165,26 @@ async def test_dock_number_set_value_sends_command(
     mock_coordinator.async_send_command.assert_called_once()
     call_args = mock_coordinator.async_send_command.call_args[0][0]
     assert DPS_MAP["GO_HOME"] in call_args
+
+
+@pytest.mark.parametrize(
+    ("model", "dock_cfg", "available"),
+    [
+        ("T2351", {"collectdust_v2": {}}, True),  # other models: any dock config will do
+        ("T2278", {"collectdust_v2": {}}, False),
+        ("T2278", {"wash": {}}, True),
+    ],
+)
+async def test_wash_frequency_gated_on_t2278_only(
+    mock_coordinator, model, dock_cfg, available
+):
+    """The wash frequency waits for the dock's wash field on the T2278 only."""
+    mock_coordinator.device_model = model
+    mock_coordinator.data.dock_auto_cfg = dock_cfg
+    hass = MagicMock()
+    hass.data = {DOMAIN: {"entry": {"coordinators": [mock_coordinator]}}}
+    added: list = []
+    await async_setup_entry(hass, MagicMock(entry_id="entry"), added.extend)
+
+    entity = next(e for e in added if e.unique_id == "TEST123_wash_frequency_value")
+    assert entity.available is available

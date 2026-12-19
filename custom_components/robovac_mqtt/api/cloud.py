@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any
 
 from ..const import (
@@ -18,6 +19,9 @@ from .http import EufyHTTPClient
 from .tuya_cloud import TuyaCloudClient, TuyaCloudError
 
 _LOGGER = logging.getLogger(__name__)
+
+# Seconds between Tuya re-logins caused by a failing map channel.
+_MEDIA_RELOGIN_INTERVAL = 300.0
 
 
 def _is_scalar_state_value(value: Any) -> bool:
@@ -59,6 +63,7 @@ class EufyLogin:
         self.tuya_client: TuyaCloudClient | None = None
         self._eufy_user_id: str | None = None
         self._tuya_relogin_lock = asyncio.Lock()
+        self._next_media_relogin = 0.0
 
     async def init(self):
         _LOGGER.debug("EufyLogin.init() starting: HTTP login + device discovery")
@@ -366,32 +371,36 @@ class EufyLogin:
         map_id: int | str,
         sub_record_id: str = "1",
     ) -> bytes:
-        """Fetch one Tuya Cloud media channel, re-logging in once if the session died."""
-        if not self.tuya_client:
+        """Fetch one Tuya Cloud media channel, re-logging in if the session died.
+
+        Maps are polled every few seconds on a session shared with the account's
+        other Tuya robots, so the current session is kept until a login replaces
+        it, and a failing channel cannot cause a login on every poll.
+        """
+        client = self.tuya_client
+        if not client:
             raise TuyaCloudError("NO_SESSION", "no Tuya Cloud session")
-        failed_sid = self.tuya_client.sid
         try:
-            return await self.tuya_client.get_media_detail(
+            return await client.get_media_detail(
                 device_id, map_id, sub_record_id=sub_record_id
             )
         except TuyaCloudError as e:
-            _LOGGER.debug(
-                "Tuya media detail %s/%s failed: %s; attempting re-login",
-                device_id,
-                map_id,
-                e,
-            )
             async with self._tuya_relogin_lock:
-                # Only re-login if another concurrent channel fetch hasn't already refreshed sid.
-                if self.tuya_client is None or self.tuya_client.sid == failed_sid:
-                    if self.tuya_client is not None:
-                        self.tuya_client.sid = None
+                # Skipped when another caller already replaced the client.
+                if self.tuya_client is client:
+                    now = time.monotonic()
+                    if now < self._next_media_relogin:
+                        raise
+                    self._next_media_relogin = now + _MEDIA_RELOGIN_INTERVAL
+                    _LOGGER.debug(
+                        "Tuya media detail %s/%s failed: %s; attempting re-login",
+                        device_id,
+                        map_id,
+                        e,
+                    )
                     await self.tuya_login()
-            if not self.tuya_client:
-                raise TuyaCloudError(
-                    "NO_SESSION", "no Tuya Cloud session after re-login"
-                ) from e
-            return await self.tuya_client.get_media_detail(
+            client = self.tuya_client or client
+            return await client.get_media_detail(
                 device_id, map_id, sub_record_id=sub_record_id
             )
 

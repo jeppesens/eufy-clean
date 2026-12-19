@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
 import struct
 import zlib
 
 import pytest
 
-from custom_components.robovac_mqtt.api.map_render import render_map
+from custom_components.robovac_mqtt.api.map_render import MAX_MAP_PIXELS, render_map
 from custom_components.robovac_mqtt.api.tuya_map import (
     TUYA_MAP_CHANNEL_DYNAMIC_DATA,
     TUYA_MAP_CHANNEL_MAP,
@@ -20,7 +21,7 @@ from custom_components.robovac_mqtt.api.tuya_map import (
     decode_tuya_cloud_map,
     decode_tuya_cloud_path,
     decode_tuya_cloud_pose,
-    fetch_tuya_cloud_map,
+    fetch_tuya_cloud_map_channels,
     fetch_tuya_cloud_path,
     fetch_tuya_cloud_pose,
 )
@@ -324,19 +325,19 @@ def test_decode_tuya_cloud_map_missing_channel_2_returns_none():
 
 
 @pytest.mark.asyncio
-async def test_fetch_tuya_cloud_map_skips_optional_when_ch2_empty():
+async def test_fetch_tuya_cloud_map_channels_skips_optional_when_ch2_empty():
     called: list[int] = []
 
     async def fetcher(ch: int) -> bytes:
         called.append(ch)
         return b""
 
-    assert await fetch_tuya_cloud_map(fetcher) is None
+    assert await fetch_tuya_cloud_map_channels(fetcher) is None
     assert called == [TUYA_MAP_CHANNEL_MAP]
 
 
 @pytest.mark.asyncio
-async def test_fetch_tuya_cloud_map_tolerates_optional_channel_errors():
+async def test_fetch_tuya_cloud_map_channels_tolerates_optional_channel_errors():
     channels = _build_full_tuya_channels()
 
     async def fetcher(ch: int) -> bytes:
@@ -344,10 +345,9 @@ async def test_fetch_tuya_cloud_map_tolerates_optional_channel_errors():
             raise RuntimeError("transient error")
         return channels.get(ch, b"")
 
-    snap = await fetch_tuya_cloud_map(fetcher)
-    assert snap is not None
-    assert [r["name"] for r in snap.rooms] == ["Living Room", "Kitchen"]
-    assert snap.map_data.forbidden_zones == []
+    fetched = await fetch_tuya_cloud_map_channels(fetcher)
+    del channels[TUYA_MAP_CHANNEL_RESTRICTED_ZONE]
+    assert fetched == channels
 
 
 def test_decode_tuya_cloud_pose():
@@ -487,3 +487,123 @@ async def test_fetch_tuya_cloud_path_and_snapshot_integration():
     snap = decode_tuya_cloud_map(channels)
     assert snap is not None
     assert snap.path == [(10, 20, 0x10), (30, -40, 0x00)]
+
+
+# ---------------------------------------------------------------------------
+# Damaged and unusual payloads
+# ---------------------------------------------------------------------------
+
+
+def _map_channel(payload: bytes, *, pixel_size: int | None = None, **fields) -> dict[int, bytes]:
+    """Channel 2 around an already-compressed SCAnkerMap payload."""
+    msg = stream_pb2.Map(
+        pixels=_lz4_compress_literals_only(payload),
+        pixel_size=len(payload) if pixel_size is None else pixel_size,
+        **fields,
+    )
+    return {TUYA_MAP_CHANNEL_MAP: _frame_proto(msg)}
+
+
+@pytest.mark.parametrize("channel", [
+    TUYA_MAP_CHANNEL_ROOM_OUTLINE,
+    TUYA_MAP_CHANNEL_ROOM_PARAMS,
+    TUYA_MAP_CHANNEL_RESTRICTED_ZONE,
+    TUYA_MAP_CHANNEL_DYNAMIC_DATA,
+])
+def test_damaged_optional_channel_keeps_the_map(channel):
+    channels = _build_full_tuya_channels()
+    channels[channel] = b"\x80"
+    snap = decode_tuya_cloud_map(channels)
+    assert snap is not None
+    assert snap.map_id == 1
+    # The other channels still count.
+    if channel != TUYA_MAP_CHANNEL_ROOM_PARAMS:
+        assert [r["name"] for r in snap.rooms] == ["Living Room", "Kitchen"]
+    if channel != TUYA_MAP_CHANNEL_DYNAMIC_DATA:
+        assert snap.pose == (5, 10, 157)
+
+
+@pytest.mark.parametrize("channels", [
+    {TUYA_MAP_CHANNEL_MAP: b"\x80"},  # not a protobuf message
+    {TUYA_MAP_CHANNEL_MAP: _frame_proto(stream_pb2.Map(id=1))},  # no pixels
+    _map_channel(b"\x78\x9cgarbage"),  # not a zlib stream
+    _map_channel(b"short"),
+    _map_channel(b"short", pixel_size=MAX_MAP_PIXELS * 2),
+])
+def test_damaged_map_channel_returns_none(channels):
+    assert decode_tuya_cloud_map(channels) is None
+
+
+@pytest.mark.parametrize("codec", [zlib, gzip])
+def test_decompression_is_capped(codec):
+    """A small payload cannot expand into more than the largest allowed map."""
+    with pytest.raises(ValueError, match="exceeds maximum map size"):
+        decode_sc_anker_map(codec.compress(bytes(MAX_MAP_PIXELS + 8192)))
+
+
+def test_decode_sc_anker_map_accepts_gzip():
+    raw = _build_sc_anker_map_bytes(compress=False)
+    assert decode_sc_anker_map(gzip.compress(raw)) == decode_sc_anker_map(raw)
+
+
+@pytest.mark.parametrize(("size_x", "size_y"), [(0, 30), (-1, 30), (MAX_MAP_PIXELS, 2)])
+def test_decode_sc_anker_map_rejects_bad_dimensions(size_x, size_y):
+    raw = bytearray(_build_sc_anker_map_bytes(compress=False))
+    struct.pack_into("<2i", raw, 13 * 4, size_x, size_y)
+    with pytest.raises(ValueError, match="Invalid SCAnkerMap dimensions"):
+        decode_sc_anker_map(bytes(raw))
+
+
+def test_decode_sc_anker_map_rejects_a_truncated_grid():
+    raw = _build_sc_anker_map_bytes(compress=False)
+    with pytest.raises(ValueError, match="length mismatch"):
+        decode_sc_anker_map(raw[:-1])
+
+
+@pytest.mark.parametrize(("raw", "error"), [
+    (struct.pack("<ii", 0, -1), "Invalid SCAnkerRoom chain count"),
+    (struct.pack("<ii", 0, 1), "Truncated SCAnkerRoom chain header"),
+    (struct.pack("<iiii", 0, 1, 10, 2), "Truncated SCAnkerRoom points"),
+    (struct.pack("<iiii", 0, 1, 10, -1), "Truncated SCAnkerRoom points"),
+])
+def test_decode_sc_anker_room_rejects_bad_counts(raw, error):
+    with pytest.raises(ValueError, match=error):
+        decode_sc_anker_room(raw)
+
+
+def test_rooms_stored_in_the_grid_are_found_without_room_channels():
+    """Grid values 10-59 are rooms 1-50; without names they get a generic one."""
+    raw = bytearray(_build_sc_anker_map_bytes(compress=False))
+    raw[84 + 15 * 40 + 15] = 12
+    snap = decode_tuya_cloud_map(_map_channel(zlib.compress(bytes(raw))))
+    assert snap is not None
+    assert snap.rooms == [{"id": 3, "name": "Room 3"}]
+    assert snap.map_data.room_pixels is not None
+    assert (3 << 2) | 2 in snap.map_data.room_pixels
+
+
+def test_room_outline_with_an_impossible_id_is_ignored():
+    square = [(11, 9), (19, 9), (19, 20), (11, 20)]
+    md, _ = decode_sc_anker_map(
+        _build_sc_anker_map_bytes(), room_chains=[(-5, square), (500, square)]
+    )
+    assert md.room_names == {}
+
+
+def test_unnamed_room_gets_a_fallback_name():
+    channels = _build_full_tuya_channels()
+    channels[TUYA_MAP_CHANNEL_ROOM_PARAMS] = _frame_proto(
+        stream_pb2.RoomParams(rooms=[stream_pb2.RoomParams.Room(id=2, name=" ")])
+    )
+    snap = decode_tuya_cloud_map(channels)
+    assert snap is not None
+    assert snap.rooms[0]["name"].strip()
+
+
+def test_dock_position_falls_back_to_the_second_dock_list():
+    info = stream_pb2.MapInfo(
+        docks_v2=[stream_pb2.MapInfo.Dock(pose=common_pb2.Pose(x=3, y=4, theta=5))]
+    )
+    snap = decode_tuya_cloud_map(_map_channel(_build_sc_anker_map_bytes(), info=info))
+    assert snap is not None
+    assert snap.docks == [(3, 4, 5)]

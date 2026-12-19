@@ -361,7 +361,7 @@ def decode_tuya_cloud_pose(raw: bytes) -> tuple[int, int, int] | None:
 
 
 def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot | None:
-    """Decode Tuya Cloud media.detail channels ``{2, 4, 5, 6, 7}`` into a snapshot.
+    """Decode Tuya Cloud media.detail channels 2 to 7 into a snapshot.
 
     Returns ``None`` if Channel 2 (``proto.cloud.stream.Map``) is missing or
     cannot be decoded.
@@ -485,7 +485,7 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
 async def fetch_tuya_cloud_map_channels(
     fetcher: Callable[[int], Awaitable[bytes]],
 ) -> dict[int, bytes] | None:
-    """Fetch raw channels 2, 4, 5, 6, 7 using ``fetcher(channel_id)``."""
+    """Fetch raw channels 2 to 7 using ``fetcher(channel_id)``."""
     raw_map = await fetcher(TUYA_MAP_CHANNEL_MAP)
     if not raw_map:
         return None
@@ -502,16 +502,6 @@ async def fetch_tuya_cloud_map_channels(
             channels[ch] = res
 
     return channels
-
-
-async def fetch_tuya_cloud_map(
-    fetcher: Callable[[int], Awaitable[bytes]],
-) -> TuyaCloudMapSnapshot | None:
-    """Fetch channels 2, 4, 5, 6, 7 using ``fetcher(channel_id)`` and decode them."""
-    channels = await fetch_tuya_cloud_map_channels(fetcher)
-    if not channels:
-        return None
-    return decode_tuya_cloud_map(channels)
 
 
 async def fetch_tuya_cloud_pose(

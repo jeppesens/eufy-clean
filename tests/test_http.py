@@ -339,3 +339,6 @@ async def test_get_voice_packages(status, body, expected):
     client.session = {"access_token": "tok"}
     assert await client.get_voice_packages("dev") == expected
     assert websession.get.call_args.kwargs["params"] == {"device_id": "dev"}
+
+    websession.get.side_effect = TimeoutError
+    assert await client.get_voice_packages("dev") == []

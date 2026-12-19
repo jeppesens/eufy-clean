@@ -1,5 +1,6 @@
 """Unit tests for the cloud login module."""
 
+import asyncio
 import logging
 import unittest.mock
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1062,3 +1063,65 @@ async def test_get_rtc_config_raises_when_there_is_no_session():
     login.tuya_client = None
     with pytest.raises(TuyaCloudError):
         await login.get_rtc_config("dev_123")
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_logs_in_once_for_concurrent_failures():
+    """Channels failing together share one login; the old session stays usable until then."""
+    login = _make_login()
+    old = MagicMock(sid="old")
+    old.get_media_detail = AsyncMock(side_effect=TuyaCloudError("EXPIRED", "Session expired"))
+    new = MagicMock(sid="new")
+    new.get_media_detail = AsyncMock(side_effect=lambda _dev, ch, **_kw: bytes([ch]))
+    login.tuya_client = old
+
+    async def relogin():
+        assert old.sid == "old"
+        await asyncio.sleep(0)
+        login.tuya_client = new
+
+    with patch.object(login, "tuya_login", AsyncMock(side_effect=relogin)) as mock_relogin:
+        result = await asyncio.gather(
+            login.get_media_detail("dev", 3), login.get_media_detail("dev", 7)
+        )
+
+    assert result == [b"\x03", b"\x07"]
+    mock_relogin.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_does_not_log_in_on_every_failing_poll():
+    """A channel that keeps failing must not disturb the account's other Tuya robots."""
+    login = _make_login()
+    client = MagicMock(sid="sid")
+    client.get_media_detail = AsyncMock(side_effect=TuyaCloudError("DENIED", "no"))
+    login.tuya_client = client
+
+    with patch.object(login, "tuya_login", AsyncMock()) as mock_relogin, patch.object(
+        cloud_mod.time, "monotonic", return_value=1000.0
+    ) as clock:
+        for _ in range(5):
+            with pytest.raises(TuyaCloudError, match="DENIED"):
+                await login.get_media_detail("dev", 7)
+        assert mock_relogin.await_count == 1
+        assert client.sid == "sid"
+
+        clock.return_value += cloud_mod._MEDIA_RELOGIN_INTERVAL
+        with pytest.raises(TuyaCloudError, match="DENIED"):
+            await login.get_media_detail("dev", 7)
+        assert mock_relogin.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_get_media_detail_raises_when_there_is_no_session():
+    login = _make_login()
+    with pytest.raises(TuyaCloudError, match="NO_SESSION"):
+        await login.get_media_detail("dev", 2)
+
+
+@pytest.mark.asyncio
+async def test_get_voice_packages_uses_the_eufy_session():
+    login = _make_login()
+    login.eufyApi.get_voice_packages = AsyncMock(return_value=[{"id": 1}])
+    assert await login.get_voice_packages("dev") == [{"id": 1}]
+    login.eufyApi.get_voice_packages.assert_awaited_once_with("dev")

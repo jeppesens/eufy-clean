@@ -41,7 +41,7 @@ def mock_coordinator():
     coordinator.set_active_scene = MagicMock()
     coordinator.set_active_cleaning_targets = MagicMock()
     coordinator.last_update_success = True
-    # Manual room overrides default empty — falls through to coordinator.known_rooms
+    # Manual room overrides default empty — falls through to coordinator.data.rooms
     coordinator.room_name_overrides = {}
     return coordinator
 
@@ -152,7 +152,7 @@ async def test_scene_select_entity(mock_coordinator):
 @pytest.mark.asyncio
 async def test_room_select_entity(mock_coordinator):
     """Test RoomSelectEntity."""
-    mock_coordinator.known_rooms = [
+    mock_coordinator.data.rooms = [
         {"id": 10, "name": "Kitchen"},
         {"id": 12, "name": "Living Room"},
     ]
@@ -506,3 +506,30 @@ async def test_voice_select_prefers_the_cloud_catalog(mock_coordinator, from_clo
     mock_coordinator.build_device_command.assert_called_once_with(
         "set_voice", set_id=set_id, voice_pack=pack
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "dock_cfg", "available"),
+    [
+        ("T2351", {}, False),
+        ("T2351", {"collectdust_v2": {}}, True),  # other models: any dock config will do
+        ("T2278", {"collectdust_v2": {}}, False),
+        ("T2278", {"wash": {}, "dry": {}}, True),
+    ],
+)
+async def test_wash_dry_selects_gated_on_t2278_only(
+    mock_coordinator, model, dock_cfg, available
+):
+    """Wash/dry selects wait for their own dock config field on the T2278 only."""
+    mock_coordinator.connection_type = "mqtt"
+    mock_coordinator.device_model = model
+    mock_coordinator.data.dock_auto_cfg = dock_cfg
+    hass = MagicMock()
+    hass.data = {"robovac_mqtt": {"entry": {"coordinators": [mock_coordinator]}}}
+    added: list = []
+    await async_setup_entry(hass, MagicMock(entry_id="entry"), added.extend)
+
+    by_name = {e.name: e for e in added}
+    for name in ("Wash Frequency Mode", "Dry Duration"):
+        assert by_name[name].available is available

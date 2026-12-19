@@ -157,3 +157,31 @@ async def test_send_command_routes_to_local_client(mock_hass, mock_login):
 
     await coordinator.async_send_command({"154": "BgoEIgIIAg=="})
     fake_client.send_command.assert_awaited_once_with({"154": "BgoEIgIIAg=="})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("model", "is_t2278"), [("T2278", True), ("T2080A", False)])
+async def test_local_robots_start_their_own_map_source(
+    mock_hass, mock_login, model, is_t2278
+):
+    """The T2278 fetches its map from Tuya Cloud; every other robot keeps the P2P feed."""
+    mock_login.tuya_client = MagicMock()
+    mock_hass.async_create_task = MagicMock()
+    info = _device_info("local", local_key="k" * 16, local_host="192.168.1.50")
+    coordinator = EufyCleanCoordinator(
+        mock_hass, mock_login, {**info, "deviceModel": model}
+    )
+    coordinator.async_load_storage = AsyncMock()
+    coordinator.async_refresh_tuya_cloud_map = MagicMock()
+    coordinator._async_fetch_voice_packages = MagicMock()
+    coordinator._start_p2p_feed = MagicMock()
+
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.LocalTuyaClient",
+        return_value=MagicMock(connect=AsyncMock()),
+    ):
+        await coordinator.initialize()
+
+    assert coordinator.async_refresh_tuya_cloud_map.called is is_t2278
+    assert coordinator._async_fetch_voice_packages.called is is_t2278
+    assert coordinator._start_p2p_feed.called is not is_t2278

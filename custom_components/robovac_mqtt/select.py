@@ -411,10 +411,10 @@ class RoomSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
         return [{"id": rid, "name": name} for rid, name in sorted(overrides.items())]
 
     def _active_rooms(self) -> list[dict[str, Any]]:
-        """Choose between override and map/P2P-derived rooms (overrides win)."""
+        """Choose between override and P2P-derived rooms (overrides win)."""
         if rooms := self._override_rooms():
             return rooms
-        return self.coordinator.known_rooms
+        return self.coordinator.data.rooms
 
     @property
     def options(self) -> list[str]:
