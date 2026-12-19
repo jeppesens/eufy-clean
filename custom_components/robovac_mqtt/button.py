@@ -110,6 +110,7 @@ async def async_setup_entry(
                 "Dry Mop",
                 "_dry_mop",
                 "go_dry",
+                available_fn=lambda c: "dry" in c.data.dock_auto_cfg,
                 supported_api_types=(API_TYPE_NOVEL,),
             ),
             RoboVacButton(
@@ -117,6 +118,7 @@ async def async_setup_entry(
                 "Wash Mop",
                 "_wash_mop",
                 "go_selfcleaning",
+                available_fn=lambda c: "wash" in c.data.dock_auto_cfg,
                 supported_api_types=(API_TYPE_NOVEL,),
             ),
             RoboVacButton(
@@ -131,6 +133,7 @@ async def async_setup_entry(
                 "Stop Dry Mop",
                 "_stop_dry_mop",
                 "stop_dry",
+                available_fn=lambda c: "dry" in c.data.dock_auto_cfg,
                 supported_api_types=(API_TYPE_NOVEL,),
             ),
             # Detangle roller brush — scalar/Tuya devices only (DPS 153).

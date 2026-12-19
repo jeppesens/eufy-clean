@@ -65,6 +65,7 @@ async def async_setup_entry(
                     == "STANDARD",
                     set_wash_cfg,
                     icon="mdi:water-sync",
+                    requires_key="wash",
                 ),
                 DockSwitchEntity(
                     coordinator,

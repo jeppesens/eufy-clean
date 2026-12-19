@@ -197,6 +197,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._tuya_pose_poll_cancel: CALLBACK_TYPE | None = None
         self._tuya_pose_fetching: bool = False
         self._tuya_path: list[tuple[int, int, int]] = []
+        self.voice_catalog: dict[int, dict[str, Any]] = {}
 
         if dps := device_info.get("dps"):
             self.data, _ = self._parse_dps(dps)
@@ -272,17 +273,28 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     @property
     def tuya_transport(self) -> bool:
-        """True for S1 Pro robots reached over Tuya (local socket or Tuya Cloud).
+        """True for protobuf robots using the Tuya DP schema (S1 Pro, L60/T2278).
 
         Their Tuya DP schema types a few DPS differently from the MQTT robots:
         suction (158) is an enum string and BoostIQ is its own boolean DPS (159).
-        Only verified on the S1 Pro, so other protobuf robots keep the MQTT format.
         """
         return (
             self.api_type == "novel"
             and self.connection_type in ("local", "cloud")
-            and is_s1_pro(self.device_model)
+            and (is_s1_pro(self.device_model) or uses_tuya_cloud_map(self.device_model))
         )
+
+    @property
+    def known_rooms(self) -> list[dict[str, Any]]:
+        """Return discovered rooms from state, falling back to cached map room names."""
+        if self.data.rooms:
+            return self.data.rooms
+        if self._map_data and self._map_data.room_names:
+            return [
+                {"id": rid, "name": name}
+                for rid, name in sorted(self._map_data.room_names.items())
+            ]
+        return []
 
     @property
     def uses_tuya_cloud_map(self) -> bool:
@@ -379,6 +391,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             await self._fall_back_to_cloud()
             return
         await self.async_load_storage()
+        if self.api_type == "novel":
+            self.hass.async_create_task(self._async_fetch_voice_packages())
         if self.uses_tuya_cloud_map:
             self._sync_tuya_pose_polling()
             self.hass.async_create_task(self.async_refresh_tuya_cloud_map(force=True))
@@ -520,6 +534,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self.client.set_on_biz_message(self._handle_biz_message)
             await self.client.connect()
             await self.async_load_storage()
+            if self.api_type == "novel":
+                self.hass.async_create_task(self._async_fetch_voice_packages())
 
         except Exception as e:
             _LOGGER.error(
@@ -535,9 +551,50 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             _CLOUD_POLL_INTERVAL,
         )
         await self.async_load_storage()
+        if self.api_type == "novel":
+            self.hass.async_create_task(self._async_fetch_voice_packages())
         if self.uses_tuya_cloud_map:
             self._sync_tuya_pose_polling()
             self.hass.async_create_task(self.async_refresh_tuya_cloud_map(force=True))
+
+    async def _async_fetch_voice_packages(self) -> None:
+        """Load the device-specific voice pack catalog from Eufy Cloud."""
+        try:
+            packs = await self.eufy_login.get_voice_packages(self.device_id)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Voice catalog fetch failed for %s: %s", self.device_name, exc)
+            return
+        if not packs:
+            return
+        catalog: dict[int, dict[str, Any]] = {}
+        seen_names: set[str] = set()
+        for pack in packs:
+            try:
+                pid = int(pack["id"])
+                url = str(pack.get("url") or "")
+                md5 = str(pack.get("md5") or "")
+                name = str(pack.get("name") or f"Voice {pid}").strip()
+                if not url or not md5:
+                    continue
+                if name in seen_names:
+                    name = f"{name} ({pid})"
+                seen_names.add(name)
+                catalog[pid] = {
+                    "id": pid,
+                    "name": name,
+                    "url": url,
+                    "md5": md5,
+                    "version": int(pack.get("version") or 0),
+                    "size": int(pack.get("size") or 0),
+                }
+            except (KeyError, TypeError, ValueError):
+                continue
+        if catalog:
+            self.voice_catalog = catalog
+            _LOGGER.debug(
+                "Loaded %d voice packs for %s", len(catalog), self.device_name
+            )
+            self.async_update_listeners()
 
     async def async_refresh_tuya_cloud_map(self, *, force: bool = False) -> None:
         """Fetch and decode the Tuya Cloud multi-channel map (e.g. T2278)."""

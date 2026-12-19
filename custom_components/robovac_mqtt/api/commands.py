@@ -37,6 +37,7 @@ from ..proto.cloud.control_pb2 import (
     SelectRoomsClean,
     SelectZonesClean,
 )
+from ..proto.cloud.language_pb2 import LanguageRequest
 from ..proto.cloud.map_edit_pb2 import MapEditRequest
 from ..proto.cloud.multi_maps_pb2 import MultiMapsManageRequest
 from ..proto.cloud.station_pb2 import StationRequest
@@ -484,8 +485,29 @@ def build_set_volume_novel_command(volume_pct: int) -> dict[str, Any]:
     return {DPS_MAP["VOLUME"]: max(0, min(100, volume_pct))}
 
 
-def build_set_voice_command(set_id: int) -> dict[str, Any]:
-    """novel-protocol: set voice language (DPS 162, raw LanguageRequest payload)."""
+def build_set_voice_command(
+    set_id: int, voice_pack: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """novel-protocol: set voice language (DPS 162, LanguageRequest payload).
+
+    When *voice_pack* (from ``GET /v1/resource/voicePackage``) is supplied,
+    encodes the exact device-specific ``LanguageRequest`` dynamically; otherwise
+    falls back to the static ``VOICE_CATALOG`` (X10/S1 Pro v22).
+    """
+    if voice_pack is not None:
+        url = str(voice_pack.get("url") or "")
+        md5 = str(voice_pack.get("md5") or "")
+        if url and md5:
+            req = LanguageRequest(
+                desc=LanguageRequest.Desc(
+                    set_id=int(voice_pack.get("id", set_id)),
+                    url=url,
+                    md5=md5,
+                    version=int(voice_pack.get("version") or 0),
+                    size=int(voice_pack.get("size") or 0),
+                )
+            )
+            return {DPS_MAP["VOICE_LANGUAGE"]: encode_message(req)}
     entry = VOICE_CATALOG.get(set_id)
     if not entry:
         _LOGGER.warning("Unknown voice set_id %d — command ignored", set_id)
@@ -812,7 +834,10 @@ def build_command(
             return build_set_volume_command(int(kwargs.get("volume", 0)))
         return build_set_volume_novel_command(int(kwargs.get("volume", 0)))
     if cmd == "set_voice":
-        return build_set_voice_command(int(kwargs.get("set_id", 1201)))
+        return build_set_voice_command(
+            int(kwargs.get("set_id", 1201)),
+            voice_pack=kwargs.get("voice_pack"),
+        )
     if cmd == "set_auto_return":
         return build_set_auto_return_command(bool(kwargs.get("active", True)))
     if cmd == "set_activity_log":

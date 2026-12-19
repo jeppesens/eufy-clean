@@ -60,6 +60,7 @@ async def async_setup_entry(
                         .get("value", 15),
                         _set_wash_freq_value,
                         icon="mdi:clock-time-four-outline",
+                        requires_key="wash",
                     ),
                     VolumeNumberEntity(coordinator),
                 ],
@@ -102,10 +103,12 @@ class DockNumberEntity(CoordinatorEntity[EufyCleanCoordinator], NumberEntity):
         getter: Callable[[dict[str, Any]], float],
         setter: Callable[[dict[str, Any], float], None],
         icon: str | None = None,
+        requires_key: str | None = None,
     ) -> None:
         """Initialize the dock number entity."""
         super().__init__(coordinator)
         self._id_suffix = id_suffix
+        self._requires_key = requires_key
         self._attr_unique_id = f"{coordinator.device_id}_{id_suffix}"
         self._attr_has_entity_name = True
         self._attr_name = name
@@ -123,7 +126,12 @@ class DockNumberEntity(CoordinatorEntity[EufyCleanCoordinator], NumberEntity):
     @property
     def available(self) -> bool:
         """Return whether the entity is available."""
-        return super().available and bool(self.coordinator.data.dock_auto_cfg)
+        cfg = self.coordinator.data.dock_auto_cfg
+        if not cfg:
+            return False
+        if self._requires_key and self._requires_key not in cfg:
+            return False
+        return super().available
 
     @property
     def native_value(self) -> float | None:

@@ -58,6 +58,7 @@ EUFY_API_DEVICE_LIST: Final = (
     f"{EUFY_AIOT_API_BASE_URL}/app/devicerelation/get_device_list"
 )
 EUFY_API_DEVICE_V2: Final = f"{EUFY_API_BASE_URL}/v1/device/v2"
+EUFY_API_VOICE_PACKAGE: Final = f"{EUFY_API_BASE_URL}/v1/resource/voicePackage"
 # Home-api device list fallback (unified Eufy app)
 EUFY_API_DEVICE_LIST_HOME: Final = f"{EUFY_HOME_API_BASE_URL}/v1/device/"
 # product.appliance of a robot vacuum in the cloud device list; the list also

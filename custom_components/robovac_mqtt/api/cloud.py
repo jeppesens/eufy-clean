@@ -454,6 +454,10 @@ class EufyLogin:
         devices = await self.eufyApi.get_device_list()
         return next((d for d in devices if d.get("device_sn") == deviceId), None)
 
+    async def get_voice_packages(self, device_id: str) -> list[dict[str, Any]]:
+        """Fetch per-device voice packs from Eufy Cloud."""
+        return await self.eufyApi.get_voice_packages(device_id)
+
     @staticmethod
     def checkApiType(dps: dict):
         """Classify a device's DPS protocol from its initial state snapshot.

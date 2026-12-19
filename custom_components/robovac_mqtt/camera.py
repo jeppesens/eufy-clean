@@ -121,7 +121,7 @@ class EufyMapCamera(CoordinatorEntity[EufyCleanCoordinator], Camera):
         attrs: dict[str, Any] = {}
         if points := self.coordinator.calibration_points():
             attrs["calibration_points"] = points
-        if rooms := self.coordinator.data.rooms:
+        if rooms := self.coordinator.known_rooms:
             attrs["rooms"] = {str(r["id"]): r.get("name", "") for r in rooms}
         if self.coordinator.p2p is not None:
             state = self.coordinator.p2p.state
