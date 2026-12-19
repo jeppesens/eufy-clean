@@ -21,6 +21,7 @@ from google.protobuf.message import DecodeError
 from PIL import Image, ImageDraw
 
 from ..proto.cloud import stream_pb2
+from ..proto.cloud.p2pdata_pb2 import CompletePath
 from ..utils import decode_varint
 from .map_render import MAX_MAP_PIXELS, MAX_ROOM_ID
 from .map_stream import (
@@ -34,12 +35,14 @@ _LOGGER = logging.getLogger(__name__)
 
 # Tuya Cloud media.detail mapId channels verified on T2278 (L60 Hybrid SES)
 TUYA_MAP_CHANNEL_MAP = 2
+TUYA_MAP_CHANNEL_PATH = 3
 TUYA_MAP_CHANNEL_ROOM_OUTLINE = 4
 TUYA_MAP_CHANNEL_ROOM_PARAMS = 5
 TUYA_MAP_CHANNEL_RESTRICTED_ZONE = 6
 TUYA_MAP_CHANNEL_DYNAMIC_DATA = 7
 
 _OPTIONAL_CHANNELS = (
+    TUYA_MAP_CHANNEL_PATH,
     TUYA_MAP_CHANNEL_ROOM_OUTLINE,
     TUYA_MAP_CHANNEL_ROOM_PARAMS,
     TUYA_MAP_CHANNEL_RESTRICTED_ZONE,
@@ -49,6 +52,14 @@ _OPTIONAL_CHANNELS = (
 _SC_ANKER_MAP_HEADER_SIZE = 84
 _SC_ANKER_ROOM_HEADER_SIZE = 8
 _MAX_DECOMPRESSED_BYTES = MAX_MAP_PIXELS + 4096
+_MAX_PATH_POINTS = 20000
+
+# stream.proto PathPoint low-nibble types that represent transit/return rather
+# than active cleaning (7=GO_CHARGE_IN_WORK, 8=GO_CHARGE, 9=GO_WASH_IN_WORK,
+# 10=GO_WASH, 12=NAVIGATION, 14=RETURN_START_POINT; 15=HIDE).
+_STREAM_PATH_TRANSIT_TYPES = frozenset({7, 8, 9, 10, 12, 14})
+_STREAM_PATH_HIDE = 15
+_PATH_NEW_FLAG = 0x10
 
 # Encoded room_pixels bytes matching map_render._outline_palette (rid << 2 | kind)
 _OUTLINE_UNKNOWN = 60 << 2  # kind=0 (transparent)
@@ -66,6 +77,7 @@ class TuyaCloudMapSnapshot:
     rooms: list[dict[str, Any]] = field(default_factory=list)
     docks: list[tuple[int, int, int]] = field(default_factory=list)
     pose: tuple[int, int, int] | None = None
+    path: list[tuple[int, int, int]] = field(default_factory=list)
 
 
 def _strip_varint_frame(raw: bytes) -> bytes:
@@ -300,6 +312,40 @@ def decode_sc_anker_map(
     return map_data, map_head_id
 
 
+def decode_tuya_cloud_path(raw: bytes) -> list[tuple[int, int, int]]:
+    """Decode a Tuya Cloud Channel 3 cleaning trajectory into ``(x_cm, y_cm, flags)``.
+
+    Channel 3 stores packed 5-byte records: 2-byte big-endian sign-magnitude X,
+    2-byte big-endian sign-magnitude Y (both in world centimetres), and 1-byte
+    ``stream.proto`` PathPoint flags. Output flags are normalised to
+    ``CompletePath`` types (preserving bit 4 ``_PATH_NEW``) so ``render_map``
+    draws transit/return segments dimmer than active cleaning runs.
+    """
+    if len(raw) < 5:
+        return []
+    points: list[tuple[int, int, int]] = []
+    pending_break = False
+    for pos in range(0, len(raw) - 4, 5):
+        raw_flags = raw[pos + 4]
+        kind = raw_flags & 0x0F
+        if kind == _STREAM_PATH_HIDE:
+            pending_break = True
+            continue
+        rx = (raw[pos] << 8) | raw[pos + 1]
+        ry = (raw[pos + 2] << 8) | raw[pos + 3]
+        x = -(rx & 0x7FFF) if (rx & 0x8000) else rx
+        y = -(ry & 0x7FFF) if (ry & 0x8000) else ry
+        norm_kind = (
+            CompletePath.NAVI if kind in _STREAM_PATH_TRANSIT_TYPES else CompletePath.SWEEP
+        )
+        norm_flags = norm_kind | (
+            _PATH_NEW_FLAG if (raw_flags & _PATH_NEW_FLAG) or pending_break else 0
+        )
+        pending_break = False
+        points.append((x, y, norm_flags))
+    return points[-_MAX_PATH_POINTS:]
+
+
 def decode_tuya_cloud_pose(raw: bytes) -> tuple[int, int, int] | None:
     """Decode a Tuya Cloud Channel 7 (``DynamicData``) robot pose into ``(x, y, theta)``."""
     if not raw:
@@ -331,6 +377,7 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
     forbidden_zones: list[list[tuple[int, int]]] = []
     ban_mop_zones: list[list[tuple[int, int]]] = []
     pose: tuple[int, int, int] | None = None
+    path: list[tuple[int, int, int]] = []
 
     # Channel 5: RoomParams (room IDs and user-assigned names)
     if raw_ch5 := channels.get(TUYA_MAP_CHANNEL_ROOM_PARAMS):
@@ -377,6 +424,10 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
                 ban_mop_zones.append(_quad_points(zone))
         except (DecodeError, ValueError) as exc:
             _LOGGER.debug("Failed to decode Tuya RestrictedZone (ch 6): %s", exc)
+
+    # Channel 3: Cleaning path (packed 5-byte sign-magnitude records)
+    if raw_ch3 := channels.get(TUYA_MAP_CHANNEL_PATH):
+        path = decode_tuya_cloud_path(raw_ch3)
 
     # Channel 7: DynamicData (live robot Pose)
     if raw_ch7 := channels.get(TUYA_MAP_CHANNEL_DYNAMIC_DATA):
@@ -427,6 +478,7 @@ def decode_tuya_cloud_map(channels: Mapping[int, bytes]) -> TuyaCloudMapSnapshot
         rooms=rooms,
         docks=docks,
         pose=pose,
+        path=path,
     )
 
 
@@ -468,3 +520,11 @@ async def fetch_tuya_cloud_pose(
     """Fetch only Channel 7 (``DynamicData``) and decode the live robot pose."""
     raw_pose = await fetcher(TUYA_MAP_CHANNEL_DYNAMIC_DATA)
     return decode_tuya_cloud_pose(raw_pose)
+
+
+async def fetch_tuya_cloud_path(
+    fetcher: Callable[[int], Awaitable[bytes]],
+) -> list[tuple[int, int, int]]:
+    """Fetch Channel 3 and decode the cleaning trajectory."""
+    raw_path = await fetcher(TUYA_MAP_CHANNEL_PATH)
+    return decode_tuya_cloud_path(raw_path) if raw_path else []

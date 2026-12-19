@@ -50,6 +50,7 @@ from .api.tuya_map import (
     TuyaCloudMapSnapshot,
     decode_tuya_cloud_map,
     fetch_tuya_cloud_map_channels,
+    fetch_tuya_cloud_path,
     fetch_tuya_cloud_pose,
 )
 from .const import (
@@ -195,6 +196,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._tuya_map_refresh_pending: bool = False
         self._tuya_pose_poll_cancel: CALLBACK_TYPE | None = None
         self._tuya_pose_fetching: bool = False
+        self._tuya_path: list[tuple[int, int, int]] = []
 
         if dps := device_info.get("dps"):
             self.data, _ = self._parse_dps(dps)
@@ -612,7 +614,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         )
 
     async def _async_poll_tuya_cloud_pose(self) -> None:
-        """Fetch only Channel 7 (DynamicData) to update live robot pose and heading."""
+        """Fetch Channel 7 (pose) and Channel 3 (path) while the robot is active."""
         if (
             not self.uses_tuya_cloud_map
             or self._tuya_pose_fetching
@@ -621,11 +623,32 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return
         self._tuya_pose_fetching = True
         try:
-            pose = await fetch_tuya_cloud_pose(
-                lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)
+            fetcher = lambda ch: self.eufy_login.get_media_detail(self.device_id, ch)  # noqa: E731
+            pose_res, path_res = await asyncio.gather(
+                fetch_tuya_cloud_pose(fetcher),
+                fetch_tuya_cloud_path(fetcher),
+                return_exceptions=True,
             )
-            if pose is not None:
-                self._apply_tuya_cloud_pose(pose)
+            path_changed = False
+            if isinstance(path_res, list) and path_res and path_res != self._tuya_path:
+                self._tuya_path = path_res
+                self._robot_trail.clear()
+                path_changed = True
+            elif isinstance(path_res, BaseException):
+                _LOGGER.debug(
+                    "Tuya Cloud path poll failed for %s: %s", self.device_name, path_res
+                )
+
+            rendered = False
+            if isinstance(pose_res, tuple):
+                rendered = self._apply_tuya_cloud_pose(pose_res)
+            elif isinstance(pose_res, BaseException):
+                _LOGGER.debug(
+                    "Tuya Cloud pose poll failed for %s: %s", self.device_name, pose_res
+                )
+
+            if path_changed and not rendered:
+                self._rerender_map()
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug(
                 "Tuya Cloud pose poll failed for %s: %s", self.device_name, exc
@@ -634,13 +657,13 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self._tuya_pose_fetching = False
 
     @callback
-    def _apply_tuya_cloud_pose(self, pose: tuple[int, int, int]) -> None:
+    def _apply_tuya_cloud_pose(self, pose: tuple[int, int, int]) -> bool:
         """Apply a Channel 7 (x, y, theta) pose update and re-render if changed."""
         rx, ry, theta = pose
         robot_px = self._pose_to_pixel(rx, ry)
         heading = theta / 100.0
         if robot_px is not None:
-            if self.data.activity == "cleaning":
+            if self.data.activity == "cleaning" and not self._tuya_path:
                 if not self._robot_trail:
                     self._robot_trail.append(robot_px)
                 else:
@@ -660,10 +683,13 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self._robot_pixel = robot_px
                 self._robot_heading = heading
                 self._rerender_map()
+                return True
         elif self._robot_pixel is not None:
             self._robot_pixel = None
             self._robot_heading = None
             self._rerender_map()
+            return True
+        return False
 
     @callback
     def _apply_tuya_cloud_map(self, snapshot: TuyaCloudMapSnapshot) -> None:
@@ -684,11 +710,16 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
         if map_switched or grid_changed:
             self._robot_trail.clear()
+            self._tuya_path.clear()
             if not snapshot.docks:
                 self._dock_pixel = None
             if snapshot.pose is None:
                 self._robot_pixel = None
                 self._robot_heading = None
+
+        if snapshot.path:
+            self._tuya_path = list(snapshot.path)
+            self._robot_trail.clear()
 
         if snapshot.docks:
             dx, dy, _theta = snapshot.docks[0]
@@ -1175,16 +1206,25 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self.data.activity in ("docked", "idle") and self._dock_pixel is not None
             )
             robot_px = self._dock_pixel if docked_at_dock else self._robot_pixel
+            if self._tuya_path:
+                path_pts = [
+                    (*world_to_grid(map_data, x, y), flags)
+                    for x, y, flags in self._tuya_path
+                ]
+                max_step_cm = 60.0
+            else:
+                path_pts = [(x, y, 0) for x, y in self._robot_trail]
+                # Pose samples arrive every ~2 s, so steps are far longer than
+                # the P2P/Channel-3 path's; keep joining them as the old renderer did.
+                max_step_cm = 400 * (map_data.resolution or 5)
             overlay = MapOverlay(
                 robot=robot_px,
                 robot_heading=None if docked_at_dock else self._robot_heading,
                 robot_status=robot_status,
                 robot_style=robot_style,
                 dock=self._dock_pixel,
-                path=[(x, y, 0) for x, y in self._robot_trail],
-                # Pose samples arrive every ~2 s, so steps are far longer than
-                # the P2P path's; keep joining them as the old renderer did.
-                max_path_step_cm=400 * (map_data.resolution or 5),
+                path=path_pts,
+                max_path_step_cm=max_step_cm,
             )
 
         def _render() -> bytes:

@@ -11,14 +11,17 @@ from custom_components.robovac_mqtt.api.map_render import render_map
 from custom_components.robovac_mqtt.api.tuya_map import (
     TUYA_MAP_CHANNEL_DYNAMIC_DATA,
     TUYA_MAP_CHANNEL_MAP,
+    TUYA_MAP_CHANNEL_PATH,
     TUYA_MAP_CHANNEL_RESTRICTED_ZONE,
     TUYA_MAP_CHANNEL_ROOM_OUTLINE,
     TUYA_MAP_CHANNEL_ROOM_PARAMS,
     decode_sc_anker_map,
     decode_sc_anker_room,
     decode_tuya_cloud_map,
+    decode_tuya_cloud_path,
     decode_tuya_cloud_pose,
     fetch_tuya_cloud_map,
+    fetch_tuya_cloud_path,
     fetch_tuya_cloud_pose,
 )
 from custom_components.robovac_mqtt.const import (
@@ -433,3 +436,54 @@ def test_decode_tuya_cloud_map_converts_y_down_bounds_without_clipping_bottom():
     assert md.room_pixels is not None
     # Bottom wall at full-grid (15, 5) -> cropped (10, 5) is preserved (not clipped!)
     assert (md.room_pixels[5 * md.width + 10] & 3) == 1
+
+
+def _pack_sign_mag(val: int) -> bytes:
+    if val < 0:
+        return (0x8000 | (-val)).to_bytes(2, "big")
+    return val.to_bytes(2, "big")
+
+
+def test_decode_tuya_cloud_path_sign_magnitude_and_flags():
+    """Channel 3 uses 5-byte big-endian sign-magnitude (x, y) + stream.proto flags."""
+    raw = b"".join([
+        _pack_sign_mag(33) + _pack_sign_mag(0) + bytes([0x1C]),     # break + NAVIGATION (12)
+        _pack_sign_mag(34) + _pack_sign_mag(-2) + bytes([0x0C]),    # NAVIGATION (12)
+        _pack_sign_mag(29) + _pack_sign_mag(-1) + bytes([0x10]),    # break + SWEEP (0)
+        _pack_sign_mag(-15) + _pack_sign_mag(-45) + bytes([0x00]),  # SWEEP (0)
+        _pack_sign_mag(10) + _pack_sign_mag(20) + bytes([0x0F]),    # HIDE (15) -> skipped
+        _pack_sign_mag(50) + _pack_sign_mag(60) + bytes([0x00]),    # SWEEP after HIDE -> break
+    ])
+    pts = decode_tuya_cloud_path(raw)
+    assert pts == [
+        (33, 0, 0x13),      # CompletePath.NAVI (3) | _PATH_NEW (0x10)
+        (34, -2, 0x03),     # CompletePath.NAVI (3)
+        (29, -1, 0x10),     # CompletePath.SWEEP (0) | _PATH_NEW (0x10)
+        (-15, -45, 0x00),   # CompletePath.SWEEP (0)
+        (50, 60, 0x10),     # CompletePath.SWEEP (0) | _PATH_NEW forced after HIDE
+    ]
+    assert decode_tuya_cloud_path(b"") == []
+    assert decode_tuya_cloud_path(b"\x00\x01") == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_tuya_cloud_path_and_snapshot_integration():
+    raw_path = (
+        _pack_sign_mag(10) + _pack_sign_mag(20) + bytes([0x10])
+        + _pack_sign_mag(30) + _pack_sign_mag(-40) + bytes([0x00])
+    )
+    channels = _build_full_tuya_channels()
+    channels[TUYA_MAP_CHANNEL_PATH] = raw_path
+    called: list[int] = []
+
+    async def fetcher(ch: int) -> bytes:
+        called.append(ch)
+        return channels.get(ch, b"")
+
+    pts = await fetch_tuya_cloud_path(fetcher)
+    assert pts == [(10, 20, 0x10), (30, -40, 0x00)]
+    assert called == [TUYA_MAP_CHANNEL_PATH]
+
+    snap = decode_tuya_cloud_map(channels)
+    assert snap is not None
+    assert snap.path == [(10, 20, 0x10), (30, -40, 0x00)]
