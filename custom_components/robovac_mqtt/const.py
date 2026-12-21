@@ -414,6 +414,7 @@ EUFY_CLEAN_ERROR_CODES = {
     6025: "STATION FULL DIRTY WATER OR DIRTY WATER TANK NOT CONNECTED",
     6030: "STATION CLEANING TRAY NOT INSTALLED",
     6113: "STATION NO DUST BAG INSTALLED",
+    6537: "INSUFFICIENT CLEAN WATER, DOWNGRADED TO VACUUM ONLY",
     7031: "STATION RETURN FAILED CLEAR AREA",
     # The following errors were extracted and translated from the Chinese strings
     # in custom_components/robovac_mqtt/proto/cloud/error_code_list_standard.proto

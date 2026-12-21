@@ -26,6 +26,11 @@ def test_error_code_mapping():
     assert new_state.error_code == 6011
     assert new_state.error_message == "STATION LOW CLEAN WATER"
 
+    # Test 6537 (Omni E35: task downgraded to vacuum only)
+    state = _apply(VacuumState(), warn=[6537])
+    assert state.error_code == 6537
+    assert state.error_message == "INSUFFICIENT CLEAN WATER, DOWNGRADED TO VACUUM ONLY"
+
 
 def _apply(state, **lists):
     dps = {DPS_MAP["ERROR_CODE"]: encode_message(ErrorCode(**lists))}
