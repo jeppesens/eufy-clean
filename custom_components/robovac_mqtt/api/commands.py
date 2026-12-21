@@ -59,10 +59,15 @@ def build_set_cleaning_mode_command(clean_mode: str) -> dict[str, str]:
         _LOGGER.warning("Invalid clean_mode '%s' ignored", clean_mode)
         return {}
 
+    # proto3 drops enum 0, so Vacuum (SWEEP_ONLY) never reaches the robot.
+    if clean_type_val == 0:
+        forced = bytes.fromhex("0a040a02080012040a020800")
+        value = base64.b64encode(encode_varint(len(forced)) + forced).decode()
+        return {DPS_MAP["CLEANING_PARAMETERS"]: value}
+
     param = CleanParam(clean_type={"value": clean_type_val})
     req = CleanParamRequest(clean_param=param, area_clean_param=param)
-    value = encode_message(req)
-    return {DPS_MAP["CLEANING_PARAMETERS"]: value}
+    return {DPS_MAP["CLEANING_PARAMETERS"]: encode_message(req)}
 
 
 def _build_mode_ctrl(method: int, clean_times: int = 1) -> dict[str, str]:
