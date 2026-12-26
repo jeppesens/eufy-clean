@@ -340,11 +340,14 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         room_ids: list[int],
         map_id: int,
         mode: str = "GENERAL",
+        clean_times: int | None = None,
     ) -> None:
         """Send a room-clean command."""
         command_kwargs: dict[str, Any] = {"room_ids": room_ids, "map_id": map_id}
         if mode != "GENERAL":
             command_kwargs["mode"] = mode
+        if clean_times is not None:
+            command_kwargs["clean_times"] = clean_times
 
         command = self.coordinator.build_device_command("room_clean", **command_kwargs)
         self.coordinator.set_active_cleaning_targets(room_ids=room_ids)
@@ -449,7 +452,9 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
             )
 
             # 2. Start Clean with Custom Mode
-            await self._async_send_room_clean(room_ids, map_id, mode="CUSTOMIZE")
+            await self._async_send_room_clean(
+                room_ids, map_id, mode="CUSTOMIZE", clean_times=clean_times
+            )
             return
 
         # 1. Start Clean with GENERAL Mode
