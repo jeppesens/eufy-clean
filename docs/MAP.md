@@ -107,7 +107,7 @@ the blob is attacker-influenceable input.
 
 ### Freshness
 
-The map id is the first field of the file's header; commands that name a map use it.
+The map id is in the file's header; commands that name a map use it.
 No datapoint announces a map change: the device rewrites the stored object silently,
 including at the *start* of a clean, not only after one. The coordinator therefore:
 

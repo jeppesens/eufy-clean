@@ -442,9 +442,9 @@ class RoomSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
         if option == self._PLACEHOLDER:
             return
 
-        # Room ids are resolved against whichever map is active, and legacy devices
-        # can switch maps without bumping DPS 125, so a
-        # cached id can clean the wrong room — re-fetch the newest stored map first.
+        # Room ids are resolved against whichever map is active, and no datapoint
+        # announces a map switch on legacy devices, so a cached id can clean the
+        # wrong room — re-fetch the newest stored map first.
         if (
             self.coordinator.api_type == API_TYPE_LEGACY
             and not self.coordinator.room_name_overrides

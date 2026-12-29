@@ -1842,6 +1842,63 @@ async def test_the_map_id_comes_from_the_map_file(mock_hass, mock_login):
     assert coordinator.resolve_map_id() == 4
 
 
+@pytest.mark.asyncio
+async def test_a_map_download_keeps_the_other_received_fields(mock_hass, mock_login):
+    """Losing them would turn entities unavailable until their next report."""
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
+    coordinator.data = replace(coordinator.data, received_fields={"schedules"})
+    coordinator._map_storage.async_fetch_map.return_value = _fetched_map(3)
+    mock_hass.async_add_executor_job = AsyncMock(return_value=_blob_map_data())
+
+    assert await coordinator.async_refresh_legacy_map() is True
+    assert coordinator.data.received_fields == {"schedules", "map_id"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "api_type,stored,known",
+    [("legacy", 3, True), ("legacy", 0, True), ("novel", 3, False), ("scalar", 3, False)],
+)
+async def test_only_a_legacy_robot_restores_its_map_id(
+    mock_hass, mock_login, api_type, stored, known
+):
+    """Others report the id themselves; 0 is an id, not a missing one."""
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, None)
+    coordinator.api_type = api_type
+    coordinator.data = replace(coordinator.data, received_fields={"battery_level"})
+    coordinator._store = MagicMock()
+    coordinator._store.async_load = AsyncMock(return_value={"map_id": stored})
+
+    await coordinator.async_load_storage()
+
+    assert coordinator.data.map_id == (stored if known else 0)
+    assert coordinator.data.received_fields == {"battery_level"} | (
+        {"map_id"} if known else set()
+    )
+
+
+def test_only_a_legacy_robot_saves_its_map_id(mock_hass, mock_login):
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
+    coordinator.data = replace(coordinator.data, map_id=7, received_fields={"map_id"})
+    coordinator.api_type = "novel"
+    assert "map_id" not in coordinator._map_state_doc()
+
+
+def test_no_map_retry_beside_a_running_fetch(mock_hass, mock_login):
+    """It would do nothing and still use up the cooldown."""
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, None)
+    mock_hass.async_create_task = MagicMock()
+    state = VacuumState(raw_dps={"124": "e30="})
+    coordinator._map_refresh_in_progress = True
+    coordinator._maybe_refresh_legacy_map(state)
+    mock_hass.async_create_task.assert_not_called()
+
+    coordinator._map_refresh_in_progress = False
+    coordinator._maybe_refresh_legacy_map(state)
+    mock_hass.async_create_task.assert_called_once()
+    mock_hass.async_create_task.call_args[0][0].close()  # never scheduled here
+
+
 @pytest.mark.parametrize(
     "loaded,known,schema,seconds_since,fetches",
     [

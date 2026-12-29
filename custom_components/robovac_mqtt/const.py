@@ -799,12 +799,12 @@ LEGACY_ROOM_DEFAULT_WATER = LEGACY_ROOM_WATER_LEVELS[1]
 # name (Quiet..Boost_IQ), water by the per-room level (key) in the timer's own
 # spelling.
 LEGACY_SCHEDULE_FAN_LEVELS = tuple(s.value for s in EUFY_CLEAN_NOVEL_CLEAN_SPEED)
-# The X8 family (T2261/T2262) keeps a schedule's suction beside the document.
-LEGACY_X8_SCHEDULE_SUCTION_DPS = "130"
 LEGACY_SCHEDULE_WATER_MODES = {
     **dict(zip(LEGACY_ROOM_WATER_LEVELS, ("Low", "medium", "High"))),
     "Dry": "Dry",
 }
+# The X8 family (T2261/T2262) keeps a schedule's suction beside the document.
+LEGACY_X8_SCHEDULE_SUCTION_DPS = "130"
 
 LEGACY_WORK_MODES = {
     "auto": "Auto",

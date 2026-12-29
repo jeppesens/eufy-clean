@@ -2365,7 +2365,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 # A whole-home clean names no map.
                 map_id = 0
             elif rooms is not None or map_id is None:
-                # Room ids belong to the map the schedule was made on.
+                # New rooms are on the loaded map; kept ones stay on theirs.
                 map_id = self.resolve_map_id()
             is_x8 = is_x8_hybrid(self.device_model)
             if is_x8:

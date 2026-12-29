@@ -602,7 +602,11 @@ def build_x8_schedule_dps(
     )
     accepted = fan and _enum_value(schema, LEGACY_X8_SCHEDULE_SUCTION_DPS, fan)
     if not accepted:
-        raise ValueError(f"suction {suction!r} is not available for a schedule")
+        levels = (schema or {}).get(LEGACY_X8_SCHEDULE_SUCTION_DPS, {}).get("range")
+        raise ValueError(
+            f"suction {suction!r} is not available for a schedule (accepted: "
+            f"{', '.join(levels or LEGACY_SCHEDULE_FAN_LEVELS)})"
+        )
     room_ids = [int(room) for room in rooms or []]
     return {
         **_map_command(
