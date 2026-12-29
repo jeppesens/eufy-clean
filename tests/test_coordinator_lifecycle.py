@@ -783,10 +783,10 @@ async def test_scalar_schedules_reject_unknown_values(hass, login, kwargs):
     coordinator.async_send_command.assert_not_awaited()
 
 
-def _legacy_schedule_coordinator(hass, login, timers):
+def _legacy_schedule_coordinator(hass, login, timers, **info):
     """A legacy coordinator whose loaded schedules are ``timers`` as Tuya lists them."""
     login.tuya_thing_client = MagicMock()
-    coordinator = _coordinator(hass, login, apiType="legacy")
+    coordinator = _coordinator(hass, login, apiType="legacy", **info)
     coordinator.data = VacuumState(
         api_type="legacy", map_id=6, schedules=parse_legacy_schedules(timers)
     )
@@ -833,7 +833,7 @@ async def test_changing_a_legacy_schedule_time_keeps_everything_else(hass, login
 
 
 async def test_passed_fields_override_a_legacy_schedule(hass, login):
-    """New rooms are on the active map; an empty list is a whole-home clean."""
+    """An empty room list is a whole-home clean, which names no map (id 0)."""
     coordinator = _legacy_schedule_coordinator(hass, login, [_KITCHEN_HALL_WEEKDAYS])
 
     await coordinator.async_set_schedule(
@@ -844,9 +844,91 @@ async def test_passed_fields_override_a_legacy_schedule(hass, login):
     assert (fields["time"], fields["loops"], fields["status"]) == ("08:00", "0000001", 1)
     assert doc["method"] == "scheduleAutoClean"
     assert doc["data"]["property"] == []
-    assert doc["data"]["mapId"] == 6
+    assert doc["data"]["mapId"] == 0
     assert doc["data"]["cleanLevel"] == "Quiet"
     assert doc["data"]["waterMode"] == "High"
+
+
+async def test_new_rooms_put_a_legacy_schedule_on_the_loaded_map(hass, login):
+    """Room ids belong to a map: new ones take the map they were chosen on."""
+    coordinator = _legacy_schedule_coordinator(hass, login, [_KITCHEN_HALL_WEEKDAYS])
+    await coordinator.async_set_schedule(schedule_id=5, rooms=[1])
+    assert _sent_timer(coordinator)[2]["data"]["mapId"] == 6
+
+
+_X8_ROOMS = {
+    "timerId": 8, "status": 1, "time": "08:00", "loops": "1111111",
+    "dps": {
+        "124": base64.b64encode(json.dumps({
+            "method": "scheduleRoomsClean",
+            "data": {"mapId": 2, "roomIds": [3, 4], "cleanTimes": 1},
+            "timestamp": 1_700_000_000_000,
+        }).encode()).decode(),
+        "130": "Turbo",
+    },
+}
+
+
+@pytest.mark.parametrize("model", ["T2261", "T2262", "T2261A", "T2262EV"])
+async def test_an_x8_schedule_keeps_its_own_form(hass, login, model):
+    """The X8 family stores rooms as ``roomIds`` and the suction on DPS 130."""
+    coordinator = _legacy_schedule_coordinator(hass, login, [_X8_ROOMS], deviceModel=model)
+
+    await coordinator.async_set_schedule(schedule_id=8, time="10:00")
+
+    _, fields, doc = _sent_timer(coordinator)
+    assert fields["time"] == "10:00"
+    assert sorted(fields["dps"]) == ["124", "130"]
+    assert fields["dps"]["130"] == "Turbo"
+    assert sorted(doc) == ["data", "method", "timestamp"]
+    assert doc["method"] == "scheduleRoomsClean"
+    assert doc["data"] == {"mapId": 2, "roomIds": [3, 4], "cleanTimes": 1}
+
+
+async def test_a_new_x8_schedule_cleans_the_whole_home(hass, login):
+    """No rooms: an auto clean without a map, at the middle suction."""
+    coordinator = _legacy_schedule_coordinator(hass, login, [], deviceModel="T2261")
+
+    await coordinator.async_set_schedule(time="09:00", clean_times=1, mode="General")
+
+    _, fields, doc = _sent_timer(coordinator)
+    assert fields["dps"]["130"] == "Standard"
+    assert doc["method"] == "scheduleAutoClean"
+    assert doc["data"] == {"mapId": 0, "roomIds": [], "cleanTimes": 1}
+
+
+async def test_an_x8_schedule_in_the_pro_form_is_rewritten(hass, login):
+    """The levels an X8 schedule cannot hold are dropped, the suction moves to 130."""
+    coordinator = _legacy_schedule_coordinator(
+        hass, login, [_KITCHEN_HALL_WEEKDAYS], deviceModel="T2261"
+    )
+
+    await coordinator.async_set_schedule(schedule_id=5, time="10:00")
+
+    _, fields, doc = _sent_timer(coordinator)
+    assert fields["dps"]["130"] == "Max"
+    assert doc["data"] == {"mapId": 2, "roomIds": [3, 4], "cleanTimes": 1}
+
+
+@pytest.mark.parametrize(
+    "kwargs,named",
+    [
+        ({"water": "High"}, "wash"),
+        ({"mode": "customize"}, "mode"),
+        ({"clean_times": 2}, "clean_times"),
+        ({"suction": "Boost_IQ"}, "Boost_IQ"),
+        ({"suction": "nope"}, "nope"),
+    ],
+)
+async def test_an_x8_schedule_refuses_what_it_cannot_hold(hass, login, kwargs, named):
+    """An error, not a schedule that silently ignores the setting."""
+    coordinator = _legacy_schedule_coordinator(hass, login, [_X8_ROOMS], deviceModel="T2261")
+    coordinator.tuya_schema = {
+        "130": {"code": "suctionFlag", "range": ["Max", "Turbo", "Standard", "Quiet"]}
+    }
+    with pytest.raises(ServiceValidationError, match=named):
+        await coordinator.async_set_schedule(schedule_id=8, **kwargs)
+    coordinator._tuya_timer_call.assert_not_awaited()
 
 
 async def test_a_new_legacy_schedule_takes_the_defaults(hass, login):
@@ -858,7 +940,7 @@ async def test_a_new_legacy_schedule_takes_the_defaults(hass, login):
     assert key == "timer.add"
     assert (fields["time"], fields["loops"], fields["status"]) == ("07:30", "1111111", 1)
     assert doc["data"] == {
-        "mapId": 6, "cleanMode": "general", "cleanLevel": "Standard",
+        "mapId": 0, "cleanMode": "general", "cleanLevel": "Standard",
         "waterMode": "medium", "property": [], "cleanTimes": 1,
     }
 

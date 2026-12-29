@@ -736,10 +736,6 @@ LEGACY_STAT_DPS_BY_CODE = {
     "consumables": LEGACY_DPS_MAP["CONSUMABLES"],
 }
 
-# Active-map id: base64 JSON carrying "cid"/"defaultID". Its schema code is the
-# generic "waitRawDP", so it is matched by number and guarded by content.
-LEGACY_MAP_ID_DPS = "125"
-
 # Legacy DPS 15 status -> activity. "CC_" = return-to-charge mid-job, then resume.
 LEGACY_WORK_STATUS_MAP = {
     "Running": "cleaning",
@@ -803,6 +799,8 @@ LEGACY_ROOM_DEFAULT_WATER = LEGACY_ROOM_WATER_LEVELS[1]
 # name (Quiet..Boost_IQ), water by the per-room level (key) in the timer's own
 # spelling.
 LEGACY_SCHEDULE_FAN_LEVELS = tuple(s.value for s in EUFY_CLEAN_NOVEL_CLEAN_SPEED)
+# The X8 family (T2261/T2262) keeps a schedule's suction beside the document.
+LEGACY_X8_SCHEDULE_SUCTION_DPS = "130"
 LEGACY_SCHEDULE_WATER_MODES = {
     **dict(zip(LEGACY_ROOM_WATER_LEVELS, ("Low", "medium", "High"))),
     "Dry": "Dry",

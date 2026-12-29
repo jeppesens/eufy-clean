@@ -60,7 +60,6 @@ async def async_get_config_entry_diagnostics(
                     "has_map_data": map_data is not None,
                     "map_size": [map_data.width, map_data.height] if map_data else None,
                     "map_id": coordinator.data.map_id,
-                    "fetched_map_cid": coordinator._fetched_map_cid,
                     "map_image_bytes": len(coordinator.map_image or b""),
                     "robot_pixel": coordinator._robot_pixel,
                     "dock_pixel": coordinator._dock_pixel,

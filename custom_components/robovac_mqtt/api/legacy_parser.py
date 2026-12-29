@@ -12,13 +12,13 @@ from ..const import (
     EUFY_CLEAN_ERROR_CODES,
     LEGACY_CHARGING_STATUSES,
     LEGACY_DPS_MAP,
-    LEGACY_MAP_ID_DPS,
     LEGACY_SCHEDULE_FAN_LEVELS,
     LEGACY_SCHEDULE_WATER_MODES,
     LEGACY_STAT_DPS_BY_CODE,
     LEGACY_TASK_STATUS_NAMES,
     LEGACY_WORK_MODES,
     LEGACY_WORK_STATUS_MAP,
+    LEGACY_X8_SCHEDULE_SUCTION_DPS,
     WEEKDAY_ABBREVIATIONS,
 )
 from ..models import VacuumState
@@ -108,9 +108,6 @@ def update_state_legacy(
 
         elif key == stat_dps["consumables"]:
             _process_consumables(state, value, changes, received)
-
-        elif key == LEGACY_MAP_ID_DPS:
-            _process_map_id(value, changes, received)
 
     # DPS 122 = pause control position. Reconciled after the loop, and in both
     # directions: DPS 15 reads "Running" all through a paused job, so only 122
@@ -287,27 +284,6 @@ def _process_consumables(
     received.add("accessories")
 
 
-def _process_map_id(value: Any, changes: dict[str, Any], received: set[str]) -> None:
-    """Read the map id from DPS 125 into ``VacuumState.map_id``.
-
-    ``cid`` is the ``mapId`` other commands reference; it is not a ``tuyaMapId``
-    and does not track the active map.
-    """
-    doc = _decode_raw_json(value)
-    if doc is None:
-        return
-    raw = doc.get("cid", doc.get("defaultID"))
-    if raw is None:
-        return
-    try:
-        map_id = int(raw)
-    except (TypeError, ValueError):
-        _LOGGER.debug("Legacy map id payload has no usable cid: %s", doc)
-        return
-    changes["map_id"] = map_id
-    received.add("map_id")
-
-
 def _process_play_pause(
     value: Any, changes: dict[str, Any], received: set[str]
 ) -> None:
@@ -395,6 +371,11 @@ def _parse_legacy_timer(timer: dict[str, Any]) -> dict[str, Any]:
         ] or data.get("roomIds")
         if rooms:
             entry["rooms"] = rooms
+    suction = (
+        dps_obj.get(LEGACY_X8_SCHEDULE_SUCTION_DPS) if isinstance(dps_obj, dict) else None
+    )
+    if suction is not None and "suction" not in entry:
+        entry["suction"] = _SCHEDULE_FAN_BY_WIRE.get(str(suction).lower(), suction)
     return entry
 
 
