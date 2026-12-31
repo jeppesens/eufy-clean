@@ -136,11 +136,12 @@ Dedicated reset buttons for each consumable (filter, side brush, rolling brush, 
 > The Eufy app shows a "Replace" tab (replacement life) and a "Maintain" tab (cleaning intervals). With the default lifespans and the Omni E35's, **Sensor Remaining** and **Cleaning Tray Remaining** follow the Maintain tab and the other accessory sensors follow Replace, so the app's other Maintain values (e.g. cleaning the brushes or filter) aren't exposed. The S1 Pro's lifespans come from its app accessory table and are mostly cleaning intervals; its Filter Remaining, for example, counts down a 60 h filter-cleaning interval. The Omni S2 Pro's app has one list instead; its Maintenance countdowns are the separate **Maintenance Remaining** sensors, which have no reset button yet. All are computed from the robot's own usage counters.
 
 On the **X10 Pro Omni (T2351)**, Rolling Brush Remaining uses a 180 h replacement interval.
-Side Brush Maintenance Remaining (30 h) and Sensor Maintenance Remaining (60 h)
-use separate cleaning counters. Existing entities and reset buttons are unchanged.
-For sensor cleaning reminders, compare Sensor Maintenance Remaining with the app
-before switching an automation from Sensor Remaining. Cleaning Tray Remaining
-still uses the legacy counter and can disagree with the app.
+For cleaning reminders, use **Side Brush Maintenance Remaining** (30 h),
+**Sensor Maintenance Remaining** (60 h), **Swivel Wheel Maintenance Remaining**
+(60 h) and **Cleaning Tray Maintenance Remaining** (30 h). Each tracks a separate
+counter reset through the Eufy app. Existing entities and reset buttons are unchanged.
+Automations using **Sensor Remaining** or **Cleaning Tray Remaining** still read
+the legacy counters until you select the corresponding maintenance entities.
 
 ### Segment Change Detection
 When rooms are added, removed, or renamed, the integration raises a **Repair issue** under Settings → System → Repairs. Useful if you use [home-assistant-matter-hub](https://github.com/RiDDiX/home-assistant-matter-hub).

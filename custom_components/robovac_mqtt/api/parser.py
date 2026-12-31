@@ -1163,6 +1163,7 @@ def _parse_accessories(current_state: AccessoryState, value: Any) -> AccessorySt
             ("rolling_brush", "main_brush_maintenance_usage"),
             ("side_brush", "side_brush_maintenance_usage"),
             ("sensor", "sensor_maintenance_usage"),
+            ("swivel_wheel", "swivel_wheel_maintenance_usage"),
             ("filter_tray", "filter_tray_maintenance_usage"),
             ("dirty_water_reservoir", "dirty_water_reservoir_maintenance_usage"),
         ):

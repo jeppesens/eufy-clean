@@ -433,8 +433,16 @@ async def async_setup_entry(
                 (API_TYPE_NOVEL,),
             ),
             (
+                "swivel_wheel_maintenance_usage",
+                "Swivel Wheel Maintenance Remaining",
+                "mdi:cog-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            (
                 "filter_tray_maintenance_usage",
-                "Filter Tray Maintenance Remaining",
+                "Cleaning Tray Maintenance Remaining"
+                if coordinator.device_model == "T2351"
+                else "Filter Tray Maintenance Remaining",
                 "mdi:tray",
                 (API_TYPE_NOVEL,),
             ),

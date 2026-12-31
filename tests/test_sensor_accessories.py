@@ -116,6 +116,8 @@ async def test_accessory_sensors_setup(hass: HomeAssistant):
                 scrape_usage=25,
                 side_brush_maintenance_usage=6,
                 sensor_maintenance_usage=2,
+                swivel_wheel_maintenance_usage=25,
+                filter_tray_maintenance_usage=3,
             ),
             {
                 "Filter Remaining": (208, 360),
@@ -126,6 +128,8 @@ async def test_accessory_sensors_setup(hass: HomeAssistant):
                 "Mopping Cloth Remaining": (180, 180),
                 "Side Brush Maintenance Remaining": (24, 30),
                 "Sensor Maintenance Remaining": (58, 60),
+                "Swivel Wheel Maintenance Remaining": (35, 60),
+                "Cleaning Tray Maintenance Remaining": (27, 30),
             },
         ),
         # Omni S2 Pro (#230), with a different usage for each part.
@@ -270,6 +274,8 @@ def test_x10_accessory_snapshot():
         "filter_usage": 208,
         "side_brush_maintenance_usage": 5,
         "sensor_maintenance_usage": 60,
+        "swivel_wheel_maintenance_usage": 35,
+        "filter_tray_maintenance_usage": 30,
         "mop_usage": 180,
     }.items():
         assert life[field] - getattr(state.accessories, field) == remaining

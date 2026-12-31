@@ -1,3 +1,8 @@
+import base64
+from dataclasses import replace
+
+import pytest
+
 from custom_components.robovac_mqtt.api.parser import update_state
 from custom_components.robovac_mqtt.const import DPS_MAP
 from custom_components.robovac_mqtt.models import AccessoryState, VacuumState
@@ -103,3 +108,30 @@ def test_parse_accessories_partial():
     assert acc.side_brush_usage == 100
     assert acc.main_brush_usage == 55  # Should be preserved
     assert acc.filter_usage == 0  # Default
+
+
+@pytest.mark.parametrize(
+    ("wire_tag", "counter"),
+    [
+        (0x12, "side_brush_maintenance_usage"),
+        (0x22, "sensor_maintenance_usage"),
+        (0x3A, "swivel_wheel_maintenance_usage"),
+        (0x42, "filter_tray_maintenance_usage"),
+    ],
+)
+def test_x10_independent_maintenance_resets(wire_tag, counter):
+    """X10 app resets send an empty duration at field 40.2, 40.4, 40.7 or 40.8."""
+    before = AccessoryState(
+        sensor_usage=61,
+        scrape_usage=25,
+        side_brush_maintenance_usage=25,
+        sensor_maintenance_usage=3,
+        swivel_wheel_maintenance_usage=25,
+        filter_tray_maintenance_usage=1,
+    )
+    # Use the observed field numbers independently of the generated bindings.
+    payload = base64.b64encode(bytes([7, 10, 5, 194, 2, 2, wire_tag, 0])).decode()
+    state, _ = update_state(
+        VacuumState(accessories=before), {DPS_MAP["ACCESSORIES_STATUS"]: payload}
+    )
+    assert state.accessories == replace(before, **{counter: 0})

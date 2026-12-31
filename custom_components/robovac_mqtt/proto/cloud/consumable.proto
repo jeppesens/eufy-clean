@@ -49,7 +49,8 @@ message ConsumableRuntime {
         Duration side_brush = 2;
         Duration rolling_brush = 3;
         Duration sensor = 4;
-        Duration filter_tray = 8;
+        Duration swivel_wheel = 7;  // X10 Pro Omni
+        Duration filter_tray = 8;  // Cleaning Tray on the X10 Pro Omni
         Duration dirty_water_reservoir = 14;
     }
     Maintenance maintenance = 40;

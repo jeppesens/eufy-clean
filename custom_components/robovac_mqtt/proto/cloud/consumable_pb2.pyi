@@ -39,20 +39,22 @@ class ConsumableRuntime(_message.Message):
         duration_min: int
         def __init__(self, duration: _Optional[int] = ..., duration_min: _Optional[int] = ...) -> None: ...
     class Maintenance(_message.Message):
-        __slots__ = ["dirty_water_reservoir", "filter_mesh", "filter_tray", "rolling_brush", "sensor", "side_brush"]
+        __slots__ = ["dirty_water_reservoir", "filter_mesh", "filter_tray", "rolling_brush", "sensor", "side_brush", "swivel_wheel"]
         DIRTY_WATER_RESERVOIR_FIELD_NUMBER: _ClassVar[int]
         FILTER_MESH_FIELD_NUMBER: _ClassVar[int]
         FILTER_TRAY_FIELD_NUMBER: _ClassVar[int]
         ROLLING_BRUSH_FIELD_NUMBER: _ClassVar[int]
         SENSOR_FIELD_NUMBER: _ClassVar[int]
         SIDE_BRUSH_FIELD_NUMBER: _ClassVar[int]
+        SWIVEL_WHEEL_FIELD_NUMBER: _ClassVar[int]
         dirty_water_reservoir: ConsumableRuntime.Duration
         filter_mesh: ConsumableRuntime.Duration
         filter_tray: ConsumableRuntime.Duration
         rolling_brush: ConsumableRuntime.Duration
         sensor: ConsumableRuntime.Duration
         side_brush: ConsumableRuntime.Duration
-        def __init__(self, filter_mesh: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., side_brush: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., rolling_brush: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., sensor: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., filter_tray: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., dirty_water_reservoir: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ...) -> None: ...
+        swivel_wheel: ConsumableRuntime.Duration
+        def __init__(self, filter_mesh: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., side_brush: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., rolling_brush: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., sensor: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., swivel_wheel: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., filter_tray: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ..., dirty_water_reservoir: _Optional[_Union[ConsumableRuntime.Duration, _Mapping]] = ...) -> None: ...
     CLEANER_FIELD_NUMBER: _ClassVar[int]
     DIRTY_WATERFILTER_FIELD_NUMBER: _ClassVar[int]
     DIRTY_WATERTANK_FIELD_NUMBER: _ClassVar[int]

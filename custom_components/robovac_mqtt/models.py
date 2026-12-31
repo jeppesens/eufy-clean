@@ -35,6 +35,7 @@ class AccessoryState:
     main_brush_maintenance_usage: int | None = None
     side_brush_maintenance_usage: int | None = None
     sensor_maintenance_usage: int | None = None
+    swivel_wheel_maintenance_usage: int | None = None
     filter_tray_maintenance_usage: int | None = None
     dirty_water_reservoir_maintenance_usage: int | None = None
 
