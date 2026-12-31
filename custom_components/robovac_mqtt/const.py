@@ -778,6 +778,7 @@ MODEL_ACCESSORY_MAX_LIFE = {
     "T2351": {
         **ACCESSORY_MAX_LIFE,
         "main_brush_usage": 180,
+        "brush_guard_usage": 180,
         "side_brush_maintenance_usage": 30,
         "swivel_wheel_maintenance_usage": 60,
     },

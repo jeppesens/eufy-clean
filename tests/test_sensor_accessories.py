@@ -125,6 +125,7 @@ async def test_accessory_sensors_setup(hass: HomeAssistant):
                 "Side Brush Remaining": (155, 180),
                 "Sensor Remaining": (58, 60),
                 "Cleaning Tray Remaining": (27, 30),
+                "Brush Guard Remaining": (155, 180),
                 "Mopping Cloth Remaining": (180, 180),
                 "Side Brush Maintenance Remaining": (24, 30),
                 "Swivel Wheel Maintenance Remaining": (35, 60),
@@ -218,6 +219,12 @@ async def test_accessory_sensors_model_override(
         assert tray.unique_id == "test_device_scrape_remaining"
         assert sensor.extra_state_attributes["usage_hours"] == 2
         assert tray.extra_state_attributes["usage_hours"] == 3
+        guard = remaining["Brush Guard Remaining"]
+        assert guard.unique_id == "test_device_brush_guard_remaining"
+        assert guard.extra_state_attributes["usage_hours"] == 25
+        coordinator.data.accessories.scrape_usage = 0
+        assert guard.native_value == 180
+        assert tray.native_value == 27
         coordinator.data = VacuumState(
             accessories=AccessoryState(sensor_usage=61, scrape_usage=25)
         )
@@ -228,6 +235,7 @@ async def test_accessory_sensors_model_override(
         coordinator.data.accessories.filter_tray_maintenance_usage = 0
         assert sensor.native_value == 60
         assert tray.native_value == 30
+        assert guard.native_value == 155
 
 
 async def test_accessory_sensors_default_table_has_no_per_model_parts(

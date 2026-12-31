@@ -381,6 +381,12 @@ async def async_setup_entry(
             ("side_brush_usage", "Side Brush Remaining", "mdi:broom", None),
             ("sensor_usage", "Sensor Remaining", "mdi:eye-outline", None),
             (
+                "brush_guard_usage",
+                "Brush Guard Remaining",
+                "mdi:shield-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            (
                 "scrape_usage",
                 "Cleaning Tray Remaining",
                 "mdi:wiper",
@@ -462,6 +468,8 @@ async def async_setup_entry(
             usage_sources = {
                 "sensor_usage": "sensor_maintenance_usage",
                 "scrape_usage": "filter_tray_maintenance_usage",
+                # On the X10 the original scrape counter tracks guard wear.
+                "brush_guard_usage": "scrape_usage",
             }
 
         for attr, name, icon, supported_api_types in accessories:

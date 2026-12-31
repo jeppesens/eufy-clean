@@ -138,10 +138,13 @@ Dedicated reset buttons for each consumable (filter, side brush, rolling brush, 
 On the **X10 Pro Omni (T2351)**, Rolling Brush Remaining uses a 180 h replacement interval.
 **Sensor Remaining** (60 h) and **Cleaning Tray Remaining** (30 h) keep their
 existing entity IDs and now track the Eufy app's cleaning timers. **Swivel Wheel
-Maintenance Remaining** (60 h) and **Side Brush Maintenance Remaining** (30 h)
-are new. **Side Brush Remaining** still tracks replacement. Reset cleaning timers
-in the Eufy app. The existing Home Assistant reset commands are unchanged and
-have not been verified against these timers.
+Maintenance Remaining** (60 h), **Side Brush Maintenance Remaining** (30 h),
+and **Brush Guard Remaining** (180 h) are new. **Side Brush Remaining** still
+tracks replacement.
+
+**X10 reset warning:** Use the Eufy app for cleaning tray maintenance. The
+existing Home Assistant **Reset Cleaning Tray** button resets the brush guard
+replacement counter on this model. Check any automations that press it.
 
 ### Segment Change Detection
 When rooms are added, removed, or renamed, the integration raises a **Repair issue** under Settings → System → Repairs. Useful if you use [home-assistant-matter-hub](https://github.com/RiDDiX/home-assistant-matter-hub).
