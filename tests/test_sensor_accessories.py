@@ -123,13 +123,11 @@ async def test_accessory_sensors_setup(hass: HomeAssistant):
                 "Filter Remaining": (208, 360),
                 "Rolling Brush Remaining": (28, 180),
                 "Side Brush Remaining": (155, 180),
-                "Sensor Remaining": (0, 60),
-                "Cleaning Tray Remaining": (5, 30),
+                "Sensor Remaining": (58, 60),
+                "Cleaning Tray Remaining": (27, 30),
                 "Mopping Cloth Remaining": (180, 180),
                 "Side Brush Maintenance Remaining": (24, 30),
-                "Sensor Maintenance Remaining": (58, 60),
                 "Swivel Wheel Maintenance Remaining": (35, 60),
-                "Cleaning Tray Maintenance Remaining": (27, 30),
             },
         ),
         # Omni S2 Pro (#230), with a different usage for each part.
@@ -214,12 +212,22 @@ async def test_accessory_sensors_model_override(
 
     if model == "T2351":
         # A partial DPS report is different from a reset (explicit zero).
-        timer = remaining["Sensor Maintenance Remaining"]
-        coordinator.data = VacuumState(accessories=AccessoryState(sensor_usage=61))
-        assert timer.native_value is None
-        assert not timer.extra_state_attributes
+        sensor = remaining["Sensor Remaining"]
+        tray = remaining["Cleaning Tray Remaining"]
+        assert sensor.unique_id == "test_device_sensor_remaining"
+        assert tray.unique_id == "test_device_scrape_remaining"
+        assert sensor.extra_state_attributes["usage_hours"] == 2
+        assert tray.extra_state_attributes["usage_hours"] == 3
+        coordinator.data = VacuumState(
+            accessories=AccessoryState(sensor_usage=61, scrape_usage=25)
+        )
+        for timer in (sensor, tray, remaining["Swivel Wheel Maintenance Remaining"]):
+            assert timer.native_value is None
+            assert not timer.extra_state_attributes
         coordinator.data.accessories.sensor_maintenance_usage = 0
-        assert timer.native_value == 60
+        coordinator.data.accessories.filter_tray_maintenance_usage = 0
+        assert sensor.native_value == 60
+        assert tray.native_value == 30
 
 
 async def test_accessory_sensors_default_table_has_no_per_model_parts(
@@ -268,14 +276,15 @@ def test_x10_accessory_snapshot():
         VacuumState(accessories=AccessoryState(sensor_maintenance_usage=59)),
         {DPS_MAP["ACCESSORIES_STATUS"]: value},
     )
+    assert state.accessories.sensor_maintenance_usage == 0
+    assert state.accessories.filter_tray_maintenance_usage == 0
+    assert state.accessories.scrape_usage == 25
     life = MODEL_ACCESSORY_MAX_LIFE["T2351"]
     for field, remaining in {
         "main_brush_usage": 28,
         "filter_usage": 208,
         "side_brush_maintenance_usage": 5,
-        "sensor_maintenance_usage": 60,
         "swivel_wheel_maintenance_usage": 35,
-        "filter_tray_maintenance_usage": 30,
         "mop_usage": 180,
     }.items():
         assert life[field] - getattr(state.accessories, field) == remaining

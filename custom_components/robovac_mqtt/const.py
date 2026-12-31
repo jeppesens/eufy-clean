@@ -779,9 +779,7 @@ MODEL_ACCESSORY_MAX_LIFE = {
         **ACCESSORY_MAX_LIFE,
         "main_brush_usage": 180,
         "side_brush_maintenance_usage": 30,
-        "sensor_maintenance_usage": 60,
         "swivel_wheel_maintenance_usage": 60,
-        "filter_tray_maintenance_usage": 30,
     },
     # L60 SES: values from the app's Accessories screen. No mop, tray or
     # sensor-cleaning interval; the station's dust bag is tracked instead.

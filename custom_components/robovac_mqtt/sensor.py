@@ -440,9 +440,7 @@ async def async_setup_entry(
             ),
             (
                 "filter_tray_maintenance_usage",
-                "Cleaning Tray Maintenance Remaining"
-                if coordinator.device_model == "T2351"
-                else "Filter Tray Maintenance Remaining",
+                "Filter Tray Maintenance Remaining",
                 "mdi:tray",
                 (API_TYPE_NOVEL,),
             ),
@@ -457,7 +455,17 @@ async def async_setup_entry(
             coordinator.device_model, ACCESSORY_MAX_LIFE
         )
 
+        # Retain the X10 entity IDs and intervals, but read the timers that
+        # the app actually clears when the sensors or tray are cleaned.
+        usage_sources = {}
+        if coordinator.device_model == "T2351":
+            usage_sources = {
+                "sensor_usage": "sensor_maintenance_usage",
+                "scrape_usage": "filter_tray_maintenance_usage",
+            }
+
         for attr, name, icon, supported_api_types in accessories:
+            source = usage_sources.get(attr, attr)
             # Novel devices only get the accessories their lifespan table lists
             # (scalar devices are gated by accessory_available below).
             if (
@@ -474,8 +482,9 @@ async def async_setup_entry(
                 state: VacuumState,
                 a: str = attr,
                 life: dict[str, int] = max_life_table,
+                usage_attr: str = source,
             ) -> int | None:
-                usage = getattr(state.accessories, a)
+                usage = getattr(state.accessories, usage_attr)
                 if usage is None:
                     return None
                 if state.api_type == "scalar":
@@ -492,8 +501,9 @@ async def async_setup_entry(
                 state: VacuumState,
                 a: str = attr,
                 life: dict[str, int] = max_life_table,
+                usage_attr: str = source,
             ) -> dict[str, Any]:
-                usage = getattr(state.accessories, a)
+                usage = getattr(state.accessories, usage_attr)
                 if usage is None:
                     return {}
                 if state.api_type == "scalar":
