@@ -467,7 +467,9 @@ async def async_setup_entry(
                 a: str = attr,
                 life: dict[str, int] = max_life_table,
             ) -> int | None:
-                usage = getattr(state.accessories, a) or 0
+                usage = getattr(state.accessories, a)
+                if usage is None:
+                    return None
                 if state.api_type == "scalar":
                     max_h = SCALAR_ACCESSORY_MAX_LIFE.get(a)
                     if not max_h:
@@ -483,7 +485,9 @@ async def async_setup_entry(
                 a: str = attr,
                 life: dict[str, int] = max_life_table,
             ) -> dict[str, Any]:
-                usage = getattr(state.accessories, a) or 0
+                usage = getattr(state.accessories, a)
+                if usage is None:
+                    return {}
                 if state.api_type == "scalar":
                     max_h = SCALAR_ACCESSORY_MAX_LIFE.get(a, 0)
                     used_h = usage / 60

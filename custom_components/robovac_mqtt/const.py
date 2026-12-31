@@ -773,6 +773,14 @@ def is_s1_pro(model: str | None) -> bool:
 # Per-model overrides of ACCESSORY_MAX_LIFE for novel devices whose app lists
 # different accessories/intervals. Only the accessories listed get a sensor.
 MODEL_ACCESSORY_MAX_LIFE = {
+    # X10 Pro Omni (#234). Keep the legacy sensor and tray entities for
+    # existing automations. DPS 168 field 40 carries separate cleaning timers.
+    "T2351": {
+        **ACCESSORY_MAX_LIFE,
+        "main_brush_usage": 180,
+        "side_brush_maintenance_usage": 30,
+        "sensor_maintenance_usage": 60,
+    },
     # L60 SES: values from the app's Accessories screen. No mop, tray or
     # sensor-cleaning interval; the station's dust bag is tracked instead.
     "T2277": {

@@ -31,12 +31,12 @@ class AccessoryState:
     cleaner_usage: int = 0
     fragrance_usage: int = 0
     # Maintenance countdowns (from ConsumableRuntime.maintenance)
-    filter_maintenance_usage: int = 0
-    main_brush_maintenance_usage: int = 0
-    side_brush_maintenance_usage: int = 0
-    sensor_maintenance_usage: int = 0
-    filter_tray_maintenance_usage: int = 0
-    dirty_water_reservoir_maintenance_usage: int = 0
+    filter_maintenance_usage: int | None = None
+    main_brush_maintenance_usage: int | None = None
+    side_brush_maintenance_usage: int | None = None
+    sensor_maintenance_usage: int | None = None
+    filter_tray_maintenance_usage: int | None = None
+    dirty_water_reservoir_maintenance_usage: int | None = None
 
 
 @dataclass
