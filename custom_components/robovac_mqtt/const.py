@@ -71,7 +71,7 @@ EUFY_APPLIANCE_CLEANING: Final = "Cleaning"
 # productIds are confirmed from real devices; do NOT assume every localKey-
 # bearing device is an S1 Pro (see EufyLogin._resolve_tuya_model, issue #131).
 TUYA_PRODUCT_MODELS: Final[dict[str, str]] = {
-    # "<tuya_product_id>": "T2080A",   # S1 Pro — fill in from a confirmed device
+    "k8ttkrhlqtnfd8e9": "T2080A",  # Omni S1 Pro (Tuya name "T2080（扫地机-IPC）", #208)
 }
 # Tuya productId -> reason, for non-vacuum eufy products that share the
 # account's Tuya home and carry a localKey. getCloudDevices() skips them, so

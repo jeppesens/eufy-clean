@@ -656,6 +656,23 @@ def test_find_model_tuya_fallback_by_product_id(monkeypatch):
     assert result["invalid"] is False
 
 
+def test_find_model_tuya_omni_s1_pro_product_id():
+    """#208: the Omni S1 Pro's Tuya productId maps to T2080A, not the name's T2080."""
+    login = _make_login(eufy_api_devices=[])
+
+    result = login.findModel(
+        "tuya_devid",
+        tuya_device={
+            "productId": "k8ttkrhlqtnfd8e9",
+            "localKey": "k",
+            "name": "T2080（扫地机-IPC）",
+        },
+    )
+
+    assert result["deviceModel"] == "T2080A"
+    assert result["invalid"] is False
+
+
 def test_find_model_tuya_fallback_name_embedded_code():
     """Falls back to a model code embedded in the Tuya device name."""
     login = _make_login(eufy_api_devices=[])
