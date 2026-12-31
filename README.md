@@ -111,7 +111,7 @@ The vacuum entity also exposes `error_codes` and `warn_codes`, the lists from th
 | Total cleaning area / time / count | Lifetime stats |
 | Dock firmware version | Station FW |
 | Error code & description | Real-time |
-| Accessory life remaining | Filter and brushes; sensors, mop, cleaning tray, dust bag and sewage tank filter on models whose lifespan table lists them (hours) |
+| Accessory life remaining | Filter and brushes; sensors, mop, cleaning tray, dust bag, sewage tank filter, cleaner, fragrance and the app's Maintenance countdowns on models whose lifespan table lists them (hours) |
 
 **Extended device info:** Serial number, MAC address, firmware version in the HA device panel.
 
@@ -133,7 +133,18 @@ until the robot moves and re-localizes.
 Dedicated reset buttons for each consumable (filter, side brush, rolling brush, sensors, mop, cleaning tray).
 
 > [!NOTE]
-> The Eufy app shows a "Replace" tab (replacement life) and a "Maintain" tab (cleaning intervals). With the default lifespans and the Omni E35's, **Sensor Remaining** and **Cleaning Tray Remaining** follow the Maintain tab and the other accessory sensors follow Replace, so the app's other Maintain values (e.g. cleaning the brushes or filter) aren't exposed. The S1 Pro's lifespans come from its app accessory table and are mostly cleaning intervals; its Filter Remaining, for example, counts down a 60 h filter-cleaning interval. All are computed from the robot's own usage counters.
+> The Eufy app shows a "Replace" tab (replacement life) and a "Maintain" tab (cleaning intervals). With the default lifespans and the Omni E35's, **Sensor Remaining** and **Cleaning Tray Remaining** follow the Maintain tab and the other accessory sensors follow Replace, so the app's other Maintain values (e.g. cleaning the brushes or filter) aren't exposed. The S1 Pro's lifespans come from its app accessory table and are mostly cleaning intervals; its Filter Remaining, for example, counts down a 60 h filter-cleaning interval. The Omni S2 Pro's app has one list instead; its Maintenance countdowns are the separate **Maintenance Remaining** sensors, which have no reset button yet. All are computed from the robot's own usage counters.
+
+On the **X10 Pro Omni (T2351)**, Rolling Brush Remaining uses a 180 h replacement interval.
+**Sensor Remaining** (60 h) and **Cleaning Tray Remaining** (30 h) keep their
+existing entity IDs and now track the Eufy app's cleaning timers. **Swivel Wheel
+Maintenance Remaining** (60 h), **Side Brush Maintenance Remaining** (30 h),
+and **Brush Guard Remaining** (180 h) are new. **Side Brush Remaining** still
+tracks replacement.
+
+**X10 reset warning:** Use the Eufy app for cleaning tray maintenance. The
+existing Home Assistant **Reset Cleaning Tray** button resets the brush guard
+replacement counter on this model. Check any automations that press it.
 
 ### Segment Change Detection
 When rooms are added, removed, or renamed, the integration raises a **Repair issue** under Settings → System → Repairs. Useful if you use [home-assistant-matter-hub](https://github.com/RiDDiX/home-assistant-matter-hub).

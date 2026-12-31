@@ -27,6 +27,17 @@ class AccessoryState:
     dustbag_usage: int = 0
     dirty_watertank_usage: int = 0
     dirty_waterfilter_usage: int = 0
+    sewage_tank_filter_usage: int = 0
+    cleaner_usage: int = 0
+    fragrance_usage: int = 0
+    # Maintenance countdowns (from ConsumableRuntime.maintenance)
+    filter_maintenance_usage: int | None = None
+    main_brush_maintenance_usage: int | None = None
+    side_brush_maintenance_usage: int | None = None
+    sensor_maintenance_usage: int | None = None
+    swivel_wheel_maintenance_usage: int | None = None
+    filter_tray_maintenance_usage: int | None = None
+    dirty_water_reservoir_maintenance_usage: int | None = None
 
 
 @dataclass

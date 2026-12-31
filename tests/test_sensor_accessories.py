@@ -3,9 +3,11 @@ from unittest.mock import MagicMock
 import pytest
 from homeassistant.core import HomeAssistant
 
+from custom_components.robovac_mqtt.api.parser import update_state
 from custom_components.robovac_mqtt.const import (
     ACCESSORY_MAX_LIFE,
     DOMAIN,
+    DPS_MAP,
     MODEL_ACCESSORY_MAX_LIFE,
 )
 from custom_components.robovac_mqtt.models import AccessoryState, VacuumState
@@ -103,6 +105,66 @@ async def test_accessory_sensors_setup(hass: HomeAssistant):
                 "Sewage Tank Filter Remaining": (161, 180),
             },
         ),
+        # X10 Pro Omni: legacy counters can be exhausted after an app reset.
+        (
+            "T2351",
+            AccessoryState(
+                main_brush_usage=152,
+                filter_usage=152,
+                side_brush_usage=25,
+                sensor_usage=61,
+                scrape_usage=25,
+                side_brush_maintenance_usage=6,
+                sensor_maintenance_usage=2,
+                swivel_wheel_maintenance_usage=25,
+                filter_tray_maintenance_usage=3,
+            ),
+            {
+                "Filter Remaining": (208, 360),
+                "Rolling Brush Remaining": (28, 180),
+                "Side Brush Remaining": (155, 180),
+                "Sensor Remaining": (58, 60),
+                "Cleaning Tray Remaining": (27, 30),
+                "Brush Guard Remaining": (155, 180),
+                "Mopping Cloth Remaining": (180, 180),
+                "Side Brush Maintenance Remaining": (24, 30),
+                "Swivel Wheel Maintenance Remaining": (35, 60),
+            },
+        ),
+        # Omni S2 Pro (#230), with a different usage for each part.
+        (
+            "T210T",
+            AccessoryState(
+                filter_usage=1,
+                main_brush_usage=2,
+                side_brush_usage=3,
+                mop_usage=4,
+                sewage_tank_filter_usage=5,
+                cleaner_usage=6,
+                fragrance_usage=7,
+                filter_maintenance_usage=8,
+                main_brush_maintenance_usage=9,
+                side_brush_maintenance_usage=10,
+                sensor_maintenance_usage=11,
+                filter_tray_maintenance_usage=12,
+                dirty_water_reservoir_maintenance_usage=13,
+            ),
+            {
+                "Filter Remaining": (359, 360),
+                "Rolling Brush Remaining": (358, 360),
+                "Side Brush Remaining": (177, 180),
+                "Mopping Cloth Remaining": (176, 180),
+                "Sewage Tank Filter Remaining": (355, 360),
+                "Cleaner Remaining": (84, 90),
+                "Fragrance Remaining": (53, 60),
+                "Filter Maintenance Remaining": (172, 180),
+                "Rolling Brush Maintenance Remaining": (51, 60),
+                "Side Brush Maintenance Remaining": (50, 60),
+                "Sensor Maintenance Remaining": (349, 360),
+                "Filter Tray Maintenance Remaining": (18, 30),
+                "Dirty Water Reservoir Maintenance Remaining": (17, 30),
+            },
+        ),
     ],
 )
 async def test_accessory_sensors_model_override(
@@ -129,7 +191,7 @@ async def test_accessory_sensors_model_override(
     other.device_name = "Other"
     other.device_id = "other_device"
     other.device_info = {}
-    other.device_model = "T2351"
+    other.device_model = "T2262"
     other.api_type = "novel"
     other.data = VacuumState(accessories=AccessoryState())
 
@@ -149,6 +211,32 @@ async def test_accessory_sensors_model_override(
         for name, e in remaining.items()
     } == expected
 
+    if model == "T2351":
+        # A partial DPS report is different from a reset (explicit zero).
+        sensor = remaining["Sensor Remaining"]
+        tray = remaining["Cleaning Tray Remaining"]
+        assert sensor.unique_id == "test_device_sensor_remaining"
+        assert tray.unique_id == "test_device_scrape_remaining"
+        assert sensor.extra_state_attributes["usage_hours"] == 2
+        assert tray.extra_state_attributes["usage_hours"] == 3
+        guard = remaining["Brush Guard Remaining"]
+        assert guard.unique_id == "test_device_brush_guard_remaining"
+        assert guard.extra_state_attributes["usage_hours"] == 25
+        coordinator.data.accessories.scrape_usage = 0
+        assert guard.native_value == 180
+        assert tray.native_value == 27
+        coordinator.data = VacuumState(
+            accessories=AccessoryState(sensor_usage=61, scrape_usage=25)
+        )
+        for timer in (sensor, tray, remaining["Swivel Wheel Maintenance Remaining"]):
+            assert timer.native_value is None
+            assert not timer.extra_state_attributes
+        coordinator.data.accessories.sensor_maintenance_usage = 0
+        coordinator.data.accessories.filter_tray_maintenance_usage = 0
+        assert sensor.native_value == 60
+        assert tray.native_value == 30
+        assert guard.native_value == 155
+
 
 async def test_accessory_sensors_default_table_has_no_per_model_parts(
     hass: HomeAssistant,
@@ -164,7 +252,7 @@ async def test_accessory_sensors_default_table_has_no_per_model_parts(
     coordinator.device_name = "RoboVac"
     coordinator.device_id = "test_device"
     coordinator.device_info = {}
-    coordinator.device_model = "T2351"
+    coordinator.device_model = "T2262"
     coordinator.api_type = "novel"
     coordinator.data = VacuumState(accessories=AccessoryState())
 
@@ -182,6 +270,32 @@ async def test_accessory_sensors_default_table_has_no_per_model_parts(
         "Cleaning Tray Remaining",
         "Mopping Cloth Remaining",
     }
+
+
+def test_x10_accessory_snapshot():
+    """Compare a T2351 DPS 168 report with the paired Accessory Services screen."""
+    # Captured on an X10 Pro Omni with the device timestamp removed.
+    value = (
+        "cwpxCgIIGRIDCJgBGgMImAEiAggZKgAyADoDCLoQWgBiAGoAegCKAQCaAQMImAHC"
+        "AkIKBBAlGBQSBggZEBEYFBoGCBkQERgUIgIQCDIGCCEQEhg1OgYIGRARGBRCAhAB"
+        "SgIQAVICEAFaAhABYgIQAWoCEAE="
+    )
+    state, _ = update_state(
+        VacuumState(accessories=AccessoryState(sensor_maintenance_usage=59)),
+        {DPS_MAP["ACCESSORIES_STATUS"]: value},
+    )
+    assert state.accessories.sensor_maintenance_usage == 0
+    assert state.accessories.filter_tray_maintenance_usage == 0
+    assert state.accessories.scrape_usage == 25
+    life = MODEL_ACCESSORY_MAX_LIFE["T2351"]
+    for field, remaining in {
+        "main_brush_usage": 28,
+        "filter_usage": 208,
+        "side_brush_maintenance_usage": 5,
+        "swivel_wheel_maintenance_usage": 35,
+        "mop_usage": 180,
+    }.items():
+        assert life[field] - getattr(state.accessories, field) == remaining
 
 
 def test_s1_pro_lifespans_come_from_the_model_table():
