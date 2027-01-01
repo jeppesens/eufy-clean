@@ -21,6 +21,7 @@ from ..const import (
     LEGACY_ROOM_WATER_LEVELS,
     LEGACY_SCHEDULE_FAN_LEVELS,
     LEGACY_SCHEDULE_WATER_MODES,
+    LEGACY_X8_SCHEDULE_SUCTION_DPS,
 )
 from ..profiles import legacy_consumable_reset_key
 from ..utils import clamp_clean_times
@@ -579,6 +580,42 @@ def build_legacy_schedule_dps(
         },
         schema,
     )
+
+
+def build_x8_schedule_dps(
+    *,
+    map_id: int,
+    suction: str | int | None = None,
+    rooms: list[int] | None = None,
+    schema: Schema | None = None,
+) -> dict[str, str]:
+    """The DPS a T2261/T2262 cleaning-schedule timer replays.
+
+    Document shape as the eufy app stores it for this family: rooms as ``roomIds``,
+    always one pass, the suction by name on its own DPS; it holds no wash level and
+    no mode. Raises ValueError on a suction this device does not accept.
+    """
+    fan = _room_level(
+        LEGACY_ROOM_DEFAULT_FAN if suction is None else suction,
+        LEGACY_SCHEDULE_FAN_LEVELS,
+        "schedule suction",
+    )
+    accepted = fan and _enum_value(schema, LEGACY_X8_SCHEDULE_SUCTION_DPS, fan)
+    if not accepted:
+        levels = (schema or {}).get(LEGACY_X8_SCHEDULE_SUCTION_DPS, {}).get("range")
+        raise ValueError(
+            f"suction {suction!r} is not available for a schedule (accepted: "
+            f"{', '.join(levels or LEGACY_SCHEDULE_FAN_LEVELS)})"
+        )
+    room_ids = [int(room) for room in rooms or []]
+    return {
+        **_map_command(
+            "scheduleRoomsClean" if room_ids else "scheduleAutoClean",
+            {"mapId": int(map_id), "roomIds": room_ids, "cleanTimes": 1},
+            schema,
+        ),
+        LEGACY_X8_SCHEDULE_SUCTION_DPS: accepted,
+    }
 
 
 def _build_edge_clean(schema: Schema | None = None, **kwargs: Any) -> dict[str, Any]:

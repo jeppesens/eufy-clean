@@ -1774,7 +1774,10 @@ async def test_startup_skips_the_download_when_the_version_matches(
     """A restored map that storage says is unchanged costs no blob download."""
     coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
     coordinator._map_version = "v1"
-    coordinator.data = replace(coordinator.data, rooms=[{"id": 0, "name": "Hallway"}])
+    coordinator.data = replace(
+        coordinator.data, rooms=[{"id": 0, "name": "Hallway"}], map_id=3,
+        received_fields={"map_id"},
+    )
     coordinator._map_storage.async_map_version.return_value = "v1"
     coordinator.async_refresh_legacy_map = AsyncMock()
 
@@ -1791,7 +1794,10 @@ async def test_startup_downloads_when_the_version_moved_or_is_unknown(
     """None means "could not tell", which must never pass as "unchanged"."""
     coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
     coordinator._map_version = "v1"
-    coordinator.data = replace(coordinator.data, rooms=[{"id": 0, "name": "Hallway"}])
+    coordinator.data = replace(
+        coordinator.data, rooms=[{"id": 0, "name": "Hallway"}], map_id=3,
+        received_fields={"map_id"},
+    )
     coordinator._map_storage.async_map_version.return_value = version
     coordinator.async_refresh_legacy_map = AsyncMock(return_value=True)
 
@@ -1809,63 +1815,132 @@ async def test_startup_without_a_restored_map_downloads(mock_hass, mock_login):
     coordinator._map_storage.async_map_version.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_first_cid_after_a_startup_fetch_does_not_refetch(
-    mock_hass, mock_login
-):
-    """The startup fetch runs before DPS 125, so the first cid names what we hold."""
-    coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
+def _fetched_map(map_id, rooms=()):
+    """A downloaded map file as the storage client returns it."""
     tuya_map = MagicMock()
-    tuya_map.as_entity_rooms.return_value = []
-    coordinator._map_storage.async_fetch_map.return_value = tuya_map
+    tuya_map.map_id = map_id
+    tuya_map.as_entity_rooms.return_value = list(rooms)
+    return tuya_map
+
+
+@pytest.mark.asyncio
+async def test_the_map_id_comes_from_the_map_file(mock_hass, mock_login):
+    """Not from DPS 125, whose ids name the voice pack."""
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
+    voice = {"defaultID": 451, "cid": 451, "version": 4, "sid": 451, "status": "O"}
+    coordinator._handle_dps({"125": base64.b64encode(json.dumps(voice).encode()).decode()})
+    assert coordinator.data.map_id == 0
+    assert "map_id" not in coordinator.data.received_fields
+
+    coordinator._map_storage.async_fetch_map.return_value = _fetched_map(3)
+    mock_hass.async_add_executor_job = AsyncMock(return_value=_blob_map_data())
+    assert await coordinator.async_refresh_legacy_map() is True
+    assert coordinator.data.map_id == 3
+    assert "map_id" in coordinator.data.received_fields
+    assert coordinator.resolve_map_id() == 3
+
+    # The same rooms on another map still move the id.
+    coordinator._map_storage.async_fetch_map.return_value = _fetched_map(4)
+    assert await coordinator.async_refresh_legacy_map() is True
+    assert coordinator.resolve_map_id() == 4
+
+
+@pytest.mark.asyncio
+async def test_a_map_download_keeps_the_other_received_fields(mock_hass, mock_login):
+    """Losing them would turn entities unavailable until their next report."""
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
+    coordinator.data = replace(coordinator.data, received_fields={"schedules"})
+    coordinator._map_storage.async_fetch_map.return_value = _fetched_map(3)
     mock_hass.async_add_executor_job = AsyncMock(return_value=_blob_map_data())
 
-    await coordinator.async_refresh_legacy_map()
-    assert coordinator._adopt_next_map_cid is True
-
-    mock_hass.async_create_task = MagicMock()
-    coordinator._maybe_refresh_legacy_map(VacuumState(map_id=7))
-    mock_hass.async_create_task.assert_not_called()
-    assert coordinator._fetched_map_cid == 7
-
-    # A later, genuinely different cid still re-fetches.
-    coordinator._maybe_refresh_legacy_map(VacuumState(map_id=8))
-    mock_hass.async_create_task.assert_called_once()
-    mock_hass.async_create_task.call_args[0][0].close()  # never scheduled here
-
-
-def test_a_cid_seen_before_storage_is_read_does_not_refetch(mock_hass, mock_login):
-    """The constructor parses DPS 125 before .storage says which map we hold.
-
-    Acting on that cid re-downloaded a blob already on disk: every cid looks new
-    when ``_fetched_map_cid`` has not been restored yet.
-    """
-    coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
-    coordinator._storage_loaded = False
-    mock_hass.async_create_task = MagicMock()
-
-    coordinator._maybe_refresh_legacy_map(VacuumState(map_id=451))
-    mock_hass.async_create_task.assert_not_called()
-
-    coordinator._storage_loaded = True
-    coordinator._maybe_refresh_legacy_map(VacuumState(map_id=451))
-    mock_hass.async_create_task.assert_called_once()
-    mock_hass.async_create_task.call_args[0][0].close()  # never scheduled here
+    assert await coordinator.async_refresh_legacy_map() is True
+    assert coordinator.data.received_fields == {"schedules", "map_id"}
 
 
 @pytest.mark.asyncio
-async def test_startup_downloads_when_the_device_changed_map(mock_hass, mock_login):
-    """A cid that moved while we were down is a real change the token cannot see.
+@pytest.mark.parametrize(
+    "api_type,stored,known",
+    [("legacy", 3, True), ("legacy", 0, True), ("novel", 3, False), ("scalar", 3, False)],
+)
+async def test_only_a_legacy_robot_restores_its_map_id(
+    mock_hass, mock_login, api_type, stored, known
+):
+    """Others report the id themselves; 0 is an id, not a missing one."""
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, None)
+    coordinator.api_type = api_type
+    coordinator.data = replace(coordinator.data, received_fields={"battery_level"})
+    coordinator._store = MagicMock()
+    coordinator._store.async_load = AsyncMock(return_value={"map_id": stored})
 
-    ``async_map_version`` answers "was the newest object rewritten?", which is a
-    different question from "is this still the map we hold?".
-    """
+    await coordinator.async_load_storage()
+
+    assert coordinator.data.map_id == (stored if known else 0)
+    assert coordinator.data.received_fields == {"battery_level"} | (
+        {"map_id"} if known else set()
+    )
+
+
+def test_only_a_legacy_robot_saves_its_map_id(mock_hass, mock_login):
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
+    coordinator.data = replace(coordinator.data, map_id=7, received_fields={"map_id"})
+    coordinator.api_type = "novel"
+    assert "map_id" not in coordinator._map_state_doc()
+
+
+def test_no_map_retry_beside_a_running_fetch(mock_hass, mock_login):
+    """It would do nothing and still use up the cooldown."""
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, None)
+    mock_hass.async_create_task = MagicMock()
+    state = VacuumState(raw_dps={"124": "e30="})
+    coordinator._map_refresh_in_progress = True
+    coordinator._maybe_refresh_legacy_map(state)
+    mock_hass.async_create_task.assert_not_called()
+
+    coordinator._map_refresh_in_progress = False
+    coordinator._maybe_refresh_legacy_map(state)
+    mock_hass.async_create_task.assert_called_once()
+    mock_hass.async_create_task.call_args[0][0].close()  # never scheduled here
+
+
+@pytest.mark.parametrize(
+    "loaded,known,schema,seconds_since,fetches",
+    [
+        (True, False, {"124": {"code": "mapOperations"}}, 301, True),
+        (True, False, None, 301, True),  # no schema: the robot reports DPS 124
+        (True, False, {"124": {"code": "mapOperations"}}, 299, False),
+        (True, True, {"124": {"code": "mapOperations"}}, 301, False),
+        (False, False, {"124": {"code": "mapOperations"}}, 301, False),
+        (True, False, {"15": {"code": "status"}}, 301, False),
+    ],
+)
+def test_a_map_that_never_loaded_is_fetched_again(
+    mock_hass, mock_login, loaded, known, schema, seconds_since, fetches
+):
+    """A failed startup fetch is retried, once per cooldown, on robots with maps."""
+    coordinator = _legacy_map_coordinator(mock_hass, mock_login, None)
+    coordinator._storage_loaded = loaded
+    coordinator.tuya_schema = schema
+    coordinator._map_attempt_ts = time.monotonic() - seconds_since
+    mock_hass.async_create_task = MagicMock()
+    state = VacuumState(
+        raw_dps={"15": "Sleeping", "124": "e30="},
+        received_fields={"map_id"} if known else set(),
+    )
+
+    coordinator._maybe_refresh_legacy_map(state)
+    assert mock_hass.async_create_task.called is fetches
+    if fetches:
+        mock_hass.async_create_task.call_args[0][0].close()  # never scheduled here
+        coordinator._maybe_refresh_legacy_map(state)
+        mock_hass.async_create_task.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_startup_downloads_when_the_stored_map_has_no_id(mock_hass, mock_login):
+    """A state saved without the map id cannot say which map it is."""
     coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
     coordinator._map_version = "v1"
-    coordinator._fetched_map_cid = 451
-    coordinator.data = replace(
-        coordinator.data, map_id=452, rooms=[{"id": 0, "name": "Hallway"}]
-    )
+    coordinator.data = replace(coordinator.data, rooms=[{"id": 0, "name": "Hallway"}])
     coordinator.async_refresh_legacy_map = AsyncMock(return_value=True)
 
     assert await coordinator.async_ensure_legacy_map() is True
@@ -1947,8 +2022,9 @@ async def test_startup_downloads_when_there_is_no_room_list(mock_hass, mock_logi
     """An unchanged map is not enough — without rooms nothing is selectable."""
     coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
     coordinator._map_version = "v1"
-    coordinator._fetched_map_cid = 451
-    coordinator.data = replace(coordinator.data, map_id=451, rooms=[])
+    coordinator.data = replace(
+        coordinator.data, map_id=3, rooms=[], received_fields={"map_id"}
+    )
     coordinator.async_refresh_legacy_map = AsyncMock(return_value=True)
 
     assert await coordinator.async_ensure_legacy_map() is True
@@ -1958,10 +2034,10 @@ async def test_startup_downloads_when_there_is_no_room_list(mock_hass, mock_logi
 
 @pytest.mark.asyncio
 async def test_map_change_detection_survives_a_restart(mock_hass, mock_login):
-    """The version token, the cid and the room outlines are persisted."""
+    """The version token, the map id and the room outlines are persisted."""
     coordinator = _legacy_map_coordinator(mock_hass, mock_login, _blob_map_data())
     coordinator._map_version = "v1"
-    coordinator._fetched_map_cid = 7
+    coordinator.data = replace(coordinator.data, map_id=7, received_fields={"map_id"})
     coordinator._legacy_room_polygons = {0: [(0, 0), (100, 0), (100, 100)]}
     coordinator._store = MagicMock()
     coordinator._store.async_load = AsyncMock(return_value={})
@@ -1970,7 +2046,7 @@ async def test_map_change_detection_survives_a_restart(mock_hass, mock_login):
     await coordinator._async_save_map_state()
     saved = coordinator._store.async_save.await_args[0][0]
     assert saved["map_version"] == "v1"
-    assert saved["fetched_map_cid"] == 7
+    assert saved["map_id"] == 7
 
     restored = _legacy_map_coordinator(mock_hass, mock_login, None)
     restored._store = MagicMock()
@@ -1979,7 +2055,8 @@ async def test_map_change_detection_survives_a_restart(mock_hass, mock_login):
 
     assert restored._storage_loaded is True
     assert restored._map_version == "v1"
-    assert restored._fetched_map_cid == 7
+    assert restored.data.map_id == 7
+    assert "map_id" in restored.data.received_fields
     assert restored._legacy_room_polygons == {0: [(0, 0), (100, 0), (100, 100)]}
     # And the restored map carries the outlines the blob never had.
     assert list(restored._map_data.room_polygons) == [0]
@@ -2605,7 +2682,7 @@ async def test_a_refetch_publishes_geometry_after_the_live_carry_overs(
 async def test_two_concurrent_refreshes_do_not_interleave(mock_hass, mock_login):
     """The guard has to span the INSTALL, not just the download.
 
-    An 0x64 re-map and a fresh DPS-125 cid arrive together. With the guard
+    An 0x64 re-map and a freshness check can arrive together. With the guard
     released after the fetch, the two installs interleaved across the executor
     decode and the older blob could land last while _map_version described the
     newer one — after which _reproject_legacy_live_cells shifts the trail by the
@@ -2644,11 +2721,11 @@ async def test_two_concurrent_refreshes_do_not_interleave(mock_hass, mock_login)
 async def test_storage_is_only_marked_loaded_once_it_really_is(
     mock_hass, mock_login
 ):
-    """A cid arriving mid-load must not re-download a blob already on disk.
+    """A message arriving mid-load must not re-download a blob already on disk.
 
     _storage_loaded gates _maybe_refresh_legacy_map precisely because the
     identity of the map we hold lives in .storage. Setting it before the await
-    left a window where the flag said "known" and _fetched_map_cid said None.
+    left a window where the flag said "known" and the map id was not there yet.
     """
     coordinator = _legacy_map_coordinator(mock_hass, mock_login, None)
     coordinator._storage_loaded = False

@@ -111,17 +111,17 @@ the blob is attacker-influenceable input.
 
 ### Freshness
 
-DPS 125 carries a `cid` that identifies the stored map. It is a **signal, not a
-selector**: the device rewrites the stored object without bumping the `cid` — including
-at the *start* of a clean, not only after one. The coordinator therefore:
+The map id is in the file's header; commands that name a map use it.
+No datapoint announces a map change: the device rewrites the stored object silently,
+including at the *start* of a clean, not only after one. The coordinator therefore:
 
-- treats a changed `cid` as "definitely re-fetch";
-- additionally polls for freshness after the robot stops, since a rewrite at an
-  unchanged `cid` is otherwise invisible;
-- rate-limits re-fetch attempts for a `cid` that keeps failing, and caps consecutive
-  failures, so a broken map cannot turn into a login storm;
-- adopts the first `cid` it sees for a map it already holds, instead of downloading it
-  again.
+- compares the stored file's modification time and name at startup, and polls them after
+  the robot stops;
+- repeats a first download that failed at most every five minutes, and caps consecutive
+  failed checks, so a broken map cannot turn into a login storm;
+- keeps the map id with the stored map, and downloads again when a stored map has none.
+
+(DPS 125 describes the installed voice pack; its `cid` is not a map id.)
 
 ### Live pose, trail and metadata
 

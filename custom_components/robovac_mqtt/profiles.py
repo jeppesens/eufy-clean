@@ -509,6 +509,11 @@ def legacy_consumable_reset_key(proto_type: int) -> str | None:
     return None
 
 
+def is_x8_hybrid(model: str) -> bool:
+    """Whether the model belongs to the T2261/T2262 family (X8, X8 Hybrid)."""
+    return model[:5] in ("T2261", "T2262")
+
+
 @lru_cache(maxsize=128)
 def get_device_profile(model: str, api_type: str) -> DeviceProfile:
     """Return the profile for a model, falling back to protocol defaults."""

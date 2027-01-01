@@ -42,6 +42,7 @@ from .api.legacy_commands import (
     build_legacy_command,
     build_legacy_schedule_dps,
     build_map_keepalive,
+    build_x8_schedule_dps,
 )
 from .api.legacy_parser import (
     encode_legacy_loops,
@@ -127,7 +128,7 @@ from .entity import has_firmware_api
 from .errors import screen_error_code
 from .models import VacuumState
 from .p2p_map import P2PMapFeed
-from .profiles import DeviceProfile, get_device_profile
+from .profiles import DeviceProfile, get_device_profile, is_x8_hybrid
 from .video_stream import RobotVideo
 
 _LOGGER = logging.getLogger(__name__)
@@ -135,7 +136,7 @@ _LOGGER = logging.getLogger(__name__)
 _CLOUD_POLL_INTERVAL = timedelta(seconds=30)
 _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
 _FAILURE_THRESHOLD = 5
-# Min gap between fetches of the same failing cid.
+# Min gap between fetches of a map that has not loaded.
 _MAP_REFRESH_RETRY_COOLDOWN = 300.0
 
 # Legacy live-pose placement: col = dock_col + x/10, row = dock_row - y/10.
@@ -172,7 +173,7 @@ _RESTRICTED_LABELS = {
 # A failed send re-logins; cap retries to avoid a storm.
 _LEGACY_MAP_KEEPALIVE_MAX_FAILURES = 3
 
-# Asked from the robot STOPPING; `cid` misses rewrites.
+# Asked from the robot STOPPING; nothing announces a rewrite.
 _LEGACY_MAP_POST_CLEAN_CHECKS = (timedelta(seconds=90), timedelta(minutes=30))
 # Same login-storm cap as the keepalive.
 _LEGACY_MAP_FRESHNESS_MAX_FAILURES = 3
@@ -492,10 +493,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._map_data_chan_id: int | None = None
         self._map_data: MapData | None = None
         self._map_storage: TuyaMapStorage | None = None
-        # DPS 125 "cid" at the last fetch: a signal, not a selector.
-        self._fetched_map_cid: int | None = None
-        # Map held with no cid: adopt the next rather than re-fetch.
-        self._adopt_next_map_cid = False
         # async_load_storage runs AFTER the first DPS parse.
         self._storage_loaded = False
         self._robot_pixel: tuple[float, float] | None = None
@@ -596,8 +593,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._mqtt_credentials: dict[str, Any] | None = None
         self._mqtt_credentials_replacing: bool = False
         self._map_refresh_in_progress: bool = False
-        self._map_attempt_cid: int | None = None
-        self._map_attempt_ts: float = 0.0
+        self._map_attempt_ts: float = -_MAP_REFRESH_RETRY_COOLDOWN
         self.selected_schedule_id: int | str | None = None
         self._tuya_probe = TuyaCallProbe(self.device_name)
         # Live map/rooms/path over the local P2P channel (local Tuya robots only).
@@ -1264,31 +1260,17 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._spawn(self.async_refresh_legacy_schedules(), "sched_fetch")
 
     def _maybe_refresh_legacy_map(self, state: VacuumState) -> None:
-        """Re-fetch the map in the background when the device changes map."""
-        if self.api_type != "legacy" or not state.map_id:
+        """Fetch the map in the background while none has loaded, once per cooldown."""
+        if self.api_type != "legacy" or "map_id" in state.received_fields:
             return
-        if not self._storage_loaded:
-            # .storage is unread, so every cid looks new.
+        if LEGACY_DPS_MAP["MAP_OPERATIONS"] not in (self.tuya_schema or state.raw_dps):
+            # A robot without maps.
             return
-        if state.map_id == self._fetched_map_cid:
+        if not self._storage_loaded or self._map_refresh_in_progress:
             return
-        if self._adopt_next_map_cid:
-            # We hold this map, we just had no cid to name it by.
-            self._adopt_next_map_cid = False
-            self._fetched_map_cid = state.map_id
-            return
-        # _fetched_map_cid is set only on success, so a failing download would
-        # re-spawn a task per message.
-        if self._map_refresh_in_progress:
-            return
-        # A new cid passes straight through; a failing one waits.
         now = time.monotonic()
-        if (
-            state.map_id == self._map_attempt_cid
-            and now - self._map_attempt_ts < _MAP_REFRESH_RETRY_COOLDOWN
-        ):
+        if now - self._map_attempt_ts < _MAP_REFRESH_RETRY_COOLDOWN:
             return
-        self._map_attempt_cid = state.map_id
         self._map_attempt_ts = now
         self._spawn(self.async_refresh_legacy_map(), "map_refresh")
 
@@ -1319,13 +1301,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return False
         if self._map_data is None or self._map_version is None:
             return await self.async_refresh_legacy_map()
-        if not self.data.rooms:
-            # The blob's room list is what makes rooms selectable.
-            return await self.async_refresh_legacy_map()
-        if self.data.map_id and self._fetched_map_cid is not None and (
-            self.data.map_id != self._fetched_map_cid
-        ):
-            # A different map; the version token cannot answer that.
+        if not self.data.rooms or "map_id" not in self.data.received_fields:
+            # Only the file has the room list, which makes rooms selectable, and the id.
             return await self.async_refresh_legacy_map()
         storage = self._ensure_map_storage()
         if storage is None:
@@ -1342,8 +1319,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             "%s: restored map is current (mtime %s); skipping the blob download",
             self.device_name, _version_token_mtime(version),
         )
-        # Adopt the first cid rather than re-download a map we hold.
-        self._adopt_next_map_cid = self._fetched_map_cid is None
         self._rerender_map()
         return True
 
@@ -1371,12 +1346,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if tuya_map is None or self._is_closing():
             return False
 
-        # With no cid yet, arm the adopt flag or the first reads as a change.
-        if self.data.map_id:
-            self._fetched_map_cid = self.data.map_id
-            self._adopt_next_map_cid = False
-        else:
-            self._adopt_next_map_cid = True
         # Seed change-detection from the listing served here.
         # Per-cell Python; keep it off the event loop.
         map_data = await self.hass.async_add_executor_job(map_data_from_tuya_map, tuya_map)
@@ -1394,6 +1363,11 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self._notify_map_pose()
         # ...but stale once 0x75 arrives, and the pose hangs off it.
         self._apply_legacy_dock_pose()
+        self.data = replace(
+            self.data,
+            map_id=tuya_map.map_id,
+            received_fields=self.data.received_fields | {"map_id"},
+        )
         rooms = tuya_map.as_entity_rooms()
         if rooms != self.data.rooms:
             self.data = replace(self.data, rooms=rooms)
@@ -1574,14 +1548,14 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             return
         if version is None or version == self._map_version:
             _LOGGER.debug(
-                "%s: map freshness tick — %s (cid %s); no download",
+                "%s: map freshness tick — %s (map %s); no download",
                 self.device_name,
                 "version unknown" if version is None else "unchanged",
                 self.data.map_id,
             )
             return
         _LOGGER.debug(
-            "%s: stored map changed (mtime %s -> %s) at cid %s; re-fetching",
+            "%s: stored map changed (mtime %s -> %s) at map %s; re-fetching",
             self.device_name, _version_token_mtime(self._map_version),
             _version_token_mtime(version), self.data.map_id,
         )
@@ -2333,6 +2307,25 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             )
         return _normalize_schedule_time(existing.get("time") or "")
 
+    def _check_x8_schedule_fields(
+        self, water: str | None, clean_times: int | None, mode: str | None
+    ) -> None:
+        """Refuse what a T2261/T2262 schedule cannot hold; it would be lost."""
+        unsupported = [
+            name
+            for name, given in (
+                ("wash", water is not None),
+                ("clean_times", clean_times not in (None, 1)),
+                ("mode", mode is not None and mode.strip().lower() != "general"),
+            )
+            if given
+        ]
+        if unsupported:
+            raise ServiceValidationError(
+                f"set_schedule on {self.device_name} supports time, days, enabled,"
+                f" suction and rooms only; not supported: {', '.join(unsupported)}"
+            )
+
     async def async_set_schedule(
         self,
         *,
@@ -2379,23 +2372,37 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 days = base.get("loops") if existing else _NEW_SCHEDULE_DAYS
             if enabled is None:
                 enabled = base.get("enabled", True)
-            # Room ids belong to the map the schedule was made on.
+            room_ids = base.get("rooms") if rooms is None else rooms
             map_id = base.get("map_id")
-            if rooms is not None or map_id is None:
+            if not room_ids:
+                # A whole-home clean names no map.
+                map_id = 0
+            elif rooms is not None or map_id is None:
+                # New rooms are on the loaded map; kept ones stay on theirs.
                 map_id = self.resolve_map_id()
+            is_x8 = is_x8_hybrid(self.device_model)
+            if is_x8:
+                self._check_x8_schedule_fields(water, clean_times, mode)
             try:
                 loops = encode_legacy_loops(days)
-                dps124 = build_legacy_schedule_dps(
-                    map_id=map_id,
-                    suction=base.get("suction") if suction is None else suction,
-                    water=base.get("water") if water is None else water,
-                    mode=base.get("mode") if mode is None else mode,
-                    rooms=base.get("rooms") if rooms is None else rooms,
-                    clean_times=(
-                        base.get("clean_times") if clean_times is None else clean_times
-                    ),
-                    schema=self.tuya_schema,
-                )
+                level = base.get("suction") if suction is None else suction
+                if is_x8:
+                    timer_dps = build_x8_schedule_dps(
+                        map_id=map_id, suction=level, rooms=room_ids,
+                        schema=self.tuya_schema,
+                    )
+                else:
+                    timer_dps = build_legacy_schedule_dps(
+                        map_id=map_id,
+                        suction=level,
+                        water=base.get("water") if water is None else water,
+                        mode=base.get("mode") if mode is None else mode,
+                        rooms=room_ids,
+                        clean_times=(
+                            base.get("clean_times") if clean_times is None else clean_times
+                        ),
+                        schema=self.tuya_schema,
+                    )
             except ValueError as err:
                 raise ServiceValidationError(str(err)) from err
 
@@ -2404,7 +2411,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 "time": time_clean,
                 "loops": loops,
                 "status": 1 if enabled else 0,
-                "dps": dps124,
+                "dps": timer_dps,
             }
             if actual_id is not None:
                 res, last_err = await self._tuya_timer_call(
@@ -4242,7 +4249,13 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 if not self.data.rooms:
                     self.data = replace(self.data, rooms=[dict(r) for r in rooms])
             self._map_version = data.get("map_version")
-            self._fetched_map_cid = data.get("fetched_map_cid")
+            map_id = data.get("map_id")
+            if self.api_type == "legacy" and map_id is not None:
+                self.data = replace(
+                    self.data,
+                    map_id=map_id,
+                    received_fields=self.data.received_fields | {"map_id"},
+                )
             if polys := data.get("legacy_room_polygons"):
                 self._legacy_room_polygons = {
                     int(rid): [(int(x), int(y)) for x, y in pts]
@@ -4349,8 +4362,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         data["dock_pixel"] = list(self._dock_pixel) if self._dock_pixel else None
         # Without this, startup cannot tell if the map is current.
         data["map_version"] = self._map_version
-        if self._fetched_map_cid is not None:
-            data["fetched_map_cid"] = self._fetched_map_cid
+        if self.api_type == "legacy" and "map_id" in self.data.received_fields:
+            data["map_id"] = self.data.map_id
         if self.data.rooms:
             # Rebuilt only by a fetch; a skipped download must not lose it.
             data["rooms"] = [dict(room) for room in self.data.rooms]

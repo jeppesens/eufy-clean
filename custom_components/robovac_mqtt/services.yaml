@@ -206,7 +206,9 @@ set_schedule:
     suction, Mid wash, the whole home, one pass and the general mode.
     Supported on legacy (Tuya Cloud) and scalar (DPS 151) models. Scalar models
     store only time, days, enabled, suction and the path pattern; setting wash,
-    rooms or clean times fails there.
+    rooms or clean times fails there. The X8 and X8 Hybrid (T2262, T2261) store
+    time, days, enabled, suction and rooms; setting wash, more than one
+    pass or the customize mode fails there.
   target:
     entity:
       domain: vacuum
