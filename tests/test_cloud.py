@@ -1035,7 +1035,9 @@ async def test_get_cloud_device_delegates_to_tuya():
     result = await login.getCloudDevice("dev_123")
 
     assert result == {"15": "Charging", "104": 100}
-    mock_tuya.get_device.assert_called_once_with("dev_123")
+    mock_tuya.get_device.assert_called_once_with("dev_123", force=False)
+    await login.getCloudDevice("dev_123", force=True)
+    mock_tuya.get_device.assert_called_with("dev_123", force=True)
 
 
 @pytest.mark.asyncio
@@ -1151,7 +1153,7 @@ async def test_concurrent_session_errors_share_one_relogin():
     login._eufy_user_id = "test_user"
     mock_tuya = _tuya_client_mock()
 
-    async def _get_device(device_id):
+    async def _get_device(device_id, *, force=False):
         if mock_tuya.sid == "old_sid":
             await asyncio.sleep(0)
             raise TuyaCloudError("USER_SESSION_INVALID", "Session expired")

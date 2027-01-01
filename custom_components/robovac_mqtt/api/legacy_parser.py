@@ -22,10 +22,13 @@ from ..const import (
     WEEKDAY_ABBREVIATIONS,
 )
 from ..models import VacuumState
-from ..profiles import legacy_consumable_fields
+from ..profiles import is_x8_hybrid, legacy_consumable_fields
 from ..utils import parse_weekdays
 
 _LOGGER = logging.getLogger(__name__)
+
+# True on an X8 while it is driven by hand.
+_X8_MANUAL_DRIVE_DPS = "131"
 
 
 def _resolve_stat_dps(
@@ -67,6 +70,9 @@ def update_state_legacy(
         code: _resolve_stat_dps(schema, code, default)
         for code, default in LEGACY_STAT_DPS_BY_CODE.items()
     }
+    if stat_dps["consumables"] is None and is_x8_hybrid(state.device_model):
+        # Read by number, as in the app: a T2261 declares it as "areaClean".
+        stat_dps["consumables"] = LEGACY_DPS_MAP["CONSUMABLES"]
 
     for key, value in dps.items():
         if key == LEGACY_DPS_MAP["WORK_STATUS"]:  # "15"
@@ -124,6 +130,40 @@ def update_state_legacy(
         elif pause_ctrl == "continue" and activity == "paused":
             changes["activity"] = "cleaning"
             received.add("activity")
+
+    # An X8 reports a mapping run as cleaning; only its work mode tells them apart.
+    if (
+        is_x8_hybrid(state.device_model)
+        and raw.get(LEGACY_DPS_MAP["WORK_MODE"]) == "fast_mapping"
+        and changes.get("activity", state.activity) == "cleaning"
+    ):
+        changes["task_status"] = "Mapping"
+        received.add("task_status")
+
+    # A standing X8 reports a fault, or that it was sent home, beside its status.
+    if is_x8_hybrid(state.device_model):
+        key = LEGACY_DPS_MAP["WORK_STATUS"]
+        status = str(raw.get(key)).lower()
+        standing = status in ("standby", "sleeping", "locating")
+        # As in the eufy app, homing and manual driving hide the fault.
+        homing = raw.get(LEGACY_DPS_MAP["GO_HOME"])
+        manual = raw.get(_X8_MANUAL_DRIVE_DPS)
+        if (
+            standing
+            and not (homing or manual)
+            and changes.get("error_code", state.error_code)
+        ):
+            changes["activity"] = "error"
+            received.add("activity")
+        elif standing and status != "locating" and homing and not manual:
+            changes["activity"] = "docked"
+            received.add("activity")
+        elif (
+            standing
+            and state.activity in ("error", "docked")
+            and "activity" not in changes
+        ):
+            _process_work_status(raw[key], changes, received)
 
     if received != state.received_fields:
         changes["received_fields"] = received

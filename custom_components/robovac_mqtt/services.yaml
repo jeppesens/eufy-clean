@@ -146,7 +146,8 @@ set_room_config:
     and auto cleans of that room use them too. Each room's current values are
     shown as the "room_settings" attribute of the "Clean Room" select entity.
     Only the fields you pass are changed; the others keep their current value.
-    Legacy (Tuya-cloud) models only — on X-series vacuums pass per-room
+    Legacy (Tuya-cloud) models only, on the X8 and X8 Hybrid only if the robot
+    reports support for it — on X-series vacuums pass per-room
     parameters with a room_clean send_command instead.
   target:
     entity:

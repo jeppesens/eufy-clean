@@ -52,6 +52,7 @@ from .const import (
 from .coordinator import EufyCleanCoordinator
 from .errors import error_attributes
 from .select import _format_option_label
+from .utils import clamp_clean_times
 
 if TYPE_CHECKING:
     from homeassistant.components.vacuum import Segment
@@ -443,9 +444,12 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         room_ids: list[int],
         map_id: int,
         mode: str = "GENERAL",
+        clean_times: int | None = None,
     ) -> None:
         """Send a room-clean command."""
         command_kwargs: dict[str, Any] = {"room_ids": room_ids, "map_id": map_id}
+        if clean_times is not None:
+            command_kwargs["clean_times"] = clean_times
         if mode != "GENERAL":
             command_kwargs["mode"] = mode
 
@@ -470,14 +474,16 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
 
     async def _async_send_legacy_room_custom(
         self, rooms_config: list[dict[str, Any]]
-    ) -> None:
+    ) -> int | None:
         """Apply per-room settings on a legacy device without collapsing the rest.
 
         A room the caller left entirely unset is not made a target, so selecting it
-        for a clean never writes an override it did not have.
+        for a clean never writes an override it did not have. A robot without per-room
+        settings gets nothing written; the passes for its room clean are returned.
 
         Raises:
-            ServiceValidationError: a fan/water level customRooms cannot store.
+            ServiceValidationError: a level customRooms cannot store, or a difference
+                between rooms this robot has no setting for.
             HomeAssistantError: the coordinator refused the write.
         """
         targets: dict[int, dict[str, Any]] = {}
@@ -494,11 +500,20 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                 targets[int(room["id"])] = settings
             except (KeyError, TypeError, ValueError):
                 _LOGGER.warning("Skipping room with invalid id: %s", room.get("id"))
+        if targets and not self.coordinator.room_settings_supported:
+            passes = {clamp_clean_times(room.get("clean_times")) for room in rooms_config}
+            if len(passes) > 1 or any(set(row) - {"clean_times"} for row in targets.values()):
+                raise ServiceValidationError(
+                    f"{self.coordinator.device_name} takes one clean_times for all rooms"
+                    " and no fan_speed or water_level per room"
+                )
+            return passes.pop()
         if targets and not await self.coordinator.async_set_room_configs(targets):
             raise HomeAssistantError(
                 f"Per-room settings for room(s) {sorted(targets)} were refused; "
                 "the room clean was not sent."
             )
+        return None
 
     async def _async_handle_room_clean(self, params: dict[str, Any]) -> None:
         """Handle room_clean command with optional custom parameters."""
@@ -522,14 +537,17 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
             if not room_ids:
                 return
 
+            passes = None
             if self.coordinator.api_type == API_TYPE_LEGACY:
                 # customRooms is REPLACE-ALL: any room missing from it is collapsed,
                 # so the coordinator resends the ones that already have an override.
-                await self._async_send_legacy_room_custom(valid_rooms)
+                passes = await self._async_send_legacy_room_custom(valid_rooms)
             else:
                 await self._async_send_room_custom(valid_rooms, map_id)
 
-            await self._async_send_room_clean(room_ids, map_id, mode="CUSTOMIZE")
+            await self._async_send_room_clean(
+                room_ids, map_id, mode="CUSTOMIZE", clean_times=passes
+            )
             return
 
         # Legacy-style: 'room_ids' list of ints (or one id) + optional global params
@@ -578,10 +596,11 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         )
 
         if has_explicit_custom:
+            passes = None
             if self.coordinator.api_type == API_TYPE_LEGACY:
                 # Same REPLACE-ALL hazard as above; these settings are global, so
                 # every selected room gets the same row.
-                await self._async_send_legacy_room_custom(
+                passes = await self._async_send_legacy_room_custom(
                     [
                         {
                             "id": room_id,
@@ -604,7 +623,9 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                     edge_mopping=edge_mopping,
                 )
 
-            await self._async_send_room_clean(room_ids, map_id, mode="CUSTOMIZE")
+            await self._async_send_room_clean(
+                room_ids, map_id, mode="CUSTOMIZE", clean_times=passes
+            )
             return
 
         await self._async_send_room_clean(room_ids, map_id)
@@ -975,7 +996,9 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
             "active_zone_count": data.active_zone_count,
             "rooms": rooms,
             "segments": segments,
-            "room_clean_options": self._room_clean_options,
+            "room_clean_options": (
+                self._room_clean_options if self.coordinator.room_settings_supported else {}
+            ),
             # The card offers no-go and wall drawing only where they can be saved.
             "nogo_zones_supported": self.coordinator.nogo_zones_supported,
         }

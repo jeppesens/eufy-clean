@@ -1,11 +1,14 @@
 """Unit tests for api/tuya_storage.py: the Tuya cloud-storage map fetch."""
 
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlparse
 
+import aiohttp
 import pytest
 
 from custom_components.robovac_mqtt.api import tuya_storage
+from custom_components.robovac_mqtt.api.tuya_map import parse_map_blob
 from custom_components.robovac_mqtt.api.tuya_storage import (
     _MAX_MAP_BLOB_BYTES,
     StorageConfig,
@@ -15,8 +18,14 @@ from custom_components.robovac_mqtt.api.tuya_storage import (
     choose_map_path,
     map_version_token,
 )
+from custom_components.robovac_mqtt.api.tuya_thing import TuyaThingError
 
-from .test_tuya_map import build_blob, room_name_section, simple_grid
+from .test_tuya_map import (
+    build_blob,
+    old_header_blob,
+    room_name_section,
+    simple_grid,
+)
 
 PREFIX = "7ffa93-100000001-0102030405060708090a/common"
 
@@ -203,7 +212,9 @@ class FakeStream:
                 yield chunk[start : start + n]
 
 
-def make_storage(*, listing, storage_config, blob=None, status=200, stream=None):
+def make_storage(
+    *, listing, storage_config, blob=None, status=200, stream=None, current_only=False
+):
     client = MagicMock()
 
     async def request(action, data=None, version="1.0"):
@@ -229,7 +240,7 @@ def make_storage(*, listing, storage_config, blob=None, status=200, stream=None)
             __aexit__=AsyncMock(return_value=False),
         )
     )
-    return TuyaMapStorage(client, session)
+    return TuyaMapStorage(client, session, current_only=current_only)
 
 
 def sample_blob() -> bytes:
@@ -505,3 +516,187 @@ async def test_fetch_parses_through_the_executor_when_one_is_supplied():
     storage._run_in_executor = fake_executor
     assert await storage.async_fetch_map("dev1", 3) is not None
     assert used.get("called") is True
+
+
+# ── Current map without a listing ───────────────────────────────────
+
+
+UNLISTED_CONFIG = {
+    "ak": "secret-ak", "sk": "secret-sk", "token": "secret-token", "bucket": "B",
+    "endpoint": "E", "pathConfig": {"common": f"/{PREFIX}/"},
+}
+
+
+def with_media(storage, answer):
+    """Let the fake client answer the media calls with ``answer``."""
+    inner = storage._client.request.side_effect
+
+    async def request(action, data=None, version="1.0"):
+        if action.startswith("tuya.m.device.media."):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return await inner(action, data, version)
+
+    storage._client.request = AsyncMock(side_effect=request)
+    return storage
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "listing",
+    [{"datas": []}, {"dataList": []}, {"datas": [{"path": f"{PREFIX}/thumbnail.jpg"}]}, RuntimeError("no")],
+    ids=["empty", "other-shape", "no-map", "refused"],
+)
+async def test_a_robot_without_a_listed_map_downloads_nothing(listing):
+    storage = make_storage(
+        listing=listing, storage_config=UNLISTED_CONFIG, blob=old_header_blob([b"\x00\x04"])
+    )
+    assert await storage.async_fetch_map("dev1") is None
+    storage._websession.get.assert_not_called()
+    asked = {call.args[0] for call in storage._client.request.call_args_list}
+    assert asked == {"tuya.m.dev.common.file.list"}
+
+
+@pytest.mark.asyncio
+async def test_fetch_downloads_the_map_in_use_and_its_layers():
+    storage = with_media(
+        make_storage(
+            listing={"datas": [{"path": f"{PREFIX}/100-show_map_3"}]},
+            storage_config=UNLISTED_CONFIG,
+            blob=old_header_blob([b"\x00\x00\xff", b"\x04\x04\x04"]),
+            current_only=True,
+        ),
+        {"subRecordId": 9, "dataList": ["secret-room"], "secret-123": 1},
+    )
+    parsed = await storage.async_fetch_map("secret-device")
+    assert parsed is not None and [room.id for room in parsed.rooms] == [0, 1]
+    assert await storage.async_map_layers("secret-device") == {}
+    url = urlparse(storage._websession.get.call_args.args[0])
+    assert url.path == f"/{PREFIX}/layout/lay.bin"
+    details = [
+        call.kwargs["data"]
+        for call in storage._client.request.call_args_list
+        if call.args[0] == "tuya.m.device.media.detail"
+    ]
+    assert [(d["mapId"], d["subRecordId"]) for d in details] == [
+        (layer, "9") for layer in ("104", "105", "106", "108", "110", "112", "113")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_refused_media_calls_give_no_layers():
+    storage = with_media(
+        make_storage(listing={"datas": []}, storage_config=UNLISTED_CONFIG, blob=sample_blob()),
+        RuntimeError("refused"),
+    )
+    assert await storage.async_map_layers("dev1") == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("top_down", [False, True])
+async def test_the_row_order_reaches_the_parser(top_down):
+    storage = make_storage(
+        listing={"datas": []}, storage_config=UNLISTED_CONFIG,
+        blob=old_header_blob([b"\x00\x00", b"\x04\x04"]), current_only=True,
+    )
+    storage._parse = partial(parse_map_blob, y_up=not top_down, top_down=top_down)
+    parsed = await storage.async_fetch_map("dev1")
+    assert parsed.grid == (b"\x00\x00\x04\x04" if top_down else b"\x04\x04\x00\x00")
+
+
+@pytest.mark.asyncio
+async def test_cloud_layers_are_joined_by_channel():
+    storage = make_storage(listing={"datas": []}, storage_config=UNLISTED_CONFIG, blob=b"")
+
+    async def request(action, data=None, version="1.0"):
+        if action.endswith(".latest"):
+            return {"subRecordId": 4}
+        rows = {"106": ["0102", "03"], "104": [], "105": ["zz"], "113": None}
+        return {"dataList": rows.get(data["mapId"], ["0a"] if data["mapId"] == "112" else [])}
+
+    storage._client.request = AsyncMock(side_effect=request)
+    assert await storage.async_map_layers("dev1") == {
+        104: b"", 106: b"\x01\x02\x03", 108: b"", 110: b"", 112: b"\x0a"
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path_config", [None, {}, {"common": ""}, {"common": 3}, "x"])
+async def test_no_download_when_the_config_names_no_folder(path_config):
+    storage = with_media(
+        make_storage(
+            listing={"datas": []},
+            storage_config={**UNLISTED_CONFIG, "pathConfig": path_config},
+            blob=sample_blob(), current_only=True,
+        ),
+        None,
+    )
+    assert await storage.async_fetch_map("dev1") is None
+    storage._websession.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_listed_map_is_loaded_before_the_fixed_path():
+    storage = make_storage(
+        listing={"datas": [{"path": f"{PREFIX}/100-show_map_3"}]},
+        storage_config=UNLISTED_CONFIG,
+        blob=sample_blob(),
+    )
+    assert await storage.async_fetch_map("dev1", 3) is not None
+    assert "show_map_3" in storage._websession.get.call_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["config", "media", "download"])
+async def test_a_failed_request_costs_only_its_own_part(where):
+    error = (
+        aiohttp.ClientConnectionError()
+        if where == "download"
+        else TuyaThingError("PERMISSION_DENIED", "no access")
+    )
+    storage = with_media(
+        make_storage(
+            listing={"datas": []},
+            storage_config=error if where == "config" else UNLISTED_CONFIG,
+            blob=old_header_blob([b"\x00\x04"]), current_only=True,
+        ),
+        error if where == "media" else {"dataList": ["01"]},
+    )
+    if where == "download":
+        storage._websession.get = MagicMock(side_effect=error)
+    loaded = await storage.async_fetch_map("dev1")
+    assert (loaded is not None) is (where == "media")
+    assert len(await storage.async_map_layers("dev1")) == (0 if where == "media" else 7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listing", [[], [{"path": f"{PREFIX}/100-show_map_3"}]])
+@pytest.mark.parametrize("body", [b'{"error":"a text of more than one header"}', b"\x01" * 50])
+async def test_a_file_that_is_no_map_gives_none(listing, body):
+    storage = make_storage(
+        listing={"datas": listing}, storage_config=UNLISTED_CONFIG, blob=body,
+        current_only=not listing,
+    )
+    assert await storage.async_fetch_map("dev1") is None
+    storage._websession.get.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("latest", "asked"), [({"subRecordId": 0}, "0"), ({}, "1"), (None, "1")])
+async def test_the_layers_are_asked_for_the_latest_record(latest, asked):
+    storage = make_storage(listing={"datas": []}, storage_config=UNLISTED_CONFIG, blob=b"")
+    storage._client.request = AsyncMock(side_effect=[latest] + [{"dataList": []}] * 7)
+    await storage.async_map_layers("dev1")
+    details = [call.kwargs["data"] for call in storage._client.request.call_args_list[1:]]
+    assert {detail["subRecordId"] for detail in details} == {asked}
+
+
+@pytest.mark.parametrize("time", ["bad", "1e3", [1], {"a": 1}, float("inf"), float("nan")])
+def test_a_time_that_is_no_number_falls_back_to_the_name(time):
+    items = [
+        {"file": f"{PREFIX}/300-show_map_7", "time": time},
+        {"file": f"{PREFIX}/100-show_map_7", "time": 200},
+    ]
+    assert choose_map_path(items, 7) == f"{PREFIX}/300-show_map_7"
+    assert map_version_token(items, 7) == f"300:{PREFIX}/300-show_map_7"

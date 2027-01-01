@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, WORK_STATE_REMOTE_CTRL
 from .coordinator import EufyCleanCoordinator, VacuumState
+from .legacy_settings import legacy_setting_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][config_entry.entry_id]
     coordinators: list[EufyCleanCoordinator] = data["coordinators"]
 
-    entities = []
+    entities: list[BinarySensorEntity] = []
 
     for coordinator in coordinators:
         _LOGGER.debug("Adding binary sensors for %s", coordinator.device_name)
@@ -45,6 +46,8 @@ async def async_setup_entry(
                 device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
             )
         )
+
+        entities.extend(legacy_setting_entities(coordinator, "binary_sensor"))
 
         if coordinator.api_type == "novel":
             # Read-only: the camera is armed on the robot itself by holding

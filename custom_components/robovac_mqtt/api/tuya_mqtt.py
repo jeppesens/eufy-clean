@@ -11,10 +11,16 @@ import json
 import logging
 import os
 import time
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import paho.mqtt.client as mqtt
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from homeassistant.util.ssl import client_context
 
 from ..const import TUYA_THING_CHKEY, TUYA_THING_CLIENT_ID, TUYA_THING_SALT
@@ -70,6 +76,9 @@ MMI_CUSTOM_ROOM = 0x70
 MMI_CUSTOM_ROOMS_ENABLED = 0x71
 MMI_GLOBAL_ROOM = 0x73
 MMI_DOCK_POSE = 0x75
+
+# Device message: the robot stored a map file.
+PROTOCOL_MAP_FILE = 601
 
 _MMI_HEADER = 23  # 55aa .. channel@10, clear_type@11, offset@17, nbytes@21, body@23
 
@@ -193,6 +202,21 @@ def _records(body: bytes) -> list[bytes]:
     return out
 
 
+def record_count(body: bytes) -> int | None:
+    """How many records a metadata body holds, or None when it is cut off."""
+    records, i = 0, 0
+    while i < len(body):
+        try:
+            length, i = _read_varint(body, i)
+        except ValueError:
+            return None
+        i += length
+        records += 1
+        if not length or i > len(body):
+            return None
+    return records
+
+
 def decode_room_names(body: bytes) -> dict[int, str]:
     """Decode 0x6A ``ROOM_NAME`` into ``{room_id: name}``.
 
@@ -203,7 +227,8 @@ def decode_room_names(body: bytes) -> dict[int, str]:
     for rec in _records(body):
         fields = _parse_fields(rec)
         name = fields.get(2, [b""])[0]
-        if not isinstance(name, bytes):
+        # A room without a name keeps its "Room N".
+        if not isinstance(name, bytes) or not name:
             continue
         room_id = fields.get(1, [0])[0]
         if not isinstance(room_id, int):
@@ -333,10 +358,16 @@ def decode_virtual_walls(body: bytes) -> list[list[tuple[int, int]]]:
     return _decode_point_records(body, 2)
 
 
+def _signed16(value: int) -> int:
+    """The low 16 bits of ``value`` as a signed number."""
+    return ((value + 0x8000) & 0xFFFF) - 0x8000
+
+
 def decode_map_param(body: bytes) -> dict[str, int] | None:
     """Decode 0x64 ``PARAM``: map dims, origin and dock as six LE uint32.
 
-    Not protobuf; origin/dock are 0.5 cm offsets from the top-left cell.
+    Not protobuf; origin/dock are 0.5 cm offsets from the top-left cell. The map
+    file holds the same origin as a signed 16-bit value, so it is read as one here.
     """
     if len(body) < 24:
         return None
@@ -344,8 +375,8 @@ def decode_map_param(body: bytes) -> dict[str, int] | None:
     return {
         "width": values[0],
         "height": values[1],
-        "origin_x": values[2],
-        "origin_y": values[3],
+        "origin_x": _signed16(values[2]),
+        "origin_y": _signed16(values[3]),
         "dock_x": values[4],
         "dock_y": values[5],
     }
@@ -367,6 +398,40 @@ def decode_dock_pose(body: bytes) -> dict[str, int] | None:
             "type": fields.get(4, [0])[0],
         }
     return None
+
+
+def decode_device_message(payload: bytes, local_key: str) -> dict[str, Any] | None:
+    """Decrypt a ``smart/mb/in/<devId>`` message, or ``None``.
+
+    Version (3), then for 2.2: CRC32 (4), sequence (4), origin (4), AES-ECB; for
+    2.3: sequence (4), origin (4), one byte, nonce (12), AES-GCM over that header.
+    """
+    version, key = payload[:3], local_key.encode()
+    try:
+        if version == b"2.2":
+            if zlib.crc32(payload[7:]) != int.from_bytes(payload[3:7], "big"):
+                return None
+            decryptor = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
+            padded = decryptor.update(payload[15:]) + decryptor.finalize()
+            unpadder = padding.PKCS7(128).unpadder()
+            plain = unpadder.update(padded) + unpadder.finalize()
+        elif version == b"2.3":
+            plain = AESGCM(key).decrypt(payload[12:24], payload[24:], payload[:12])
+        else:
+            return None
+        message = json.loads(plain)
+    except (InvalidTag, ValueError):
+        return None
+    return message if isinstance(message, dict) else None
+
+
+def pushed_map_path(message: dict[str, Any]) -> str | None:
+    """The storage path of the map file a device message announces, if it is one."""
+    data = message.get("data")
+    if message.get("protocol") != PROTOCOL_MAP_FILE or not isinstance(data, dict):
+        return None
+    path = data.get("mapPath")
+    return path if isinstance(path, str) and path.strip("/") else None
 
 
 @dataclass
@@ -422,8 +487,16 @@ class TuyaMobileMQTT:
         on_frame: Callable[[bytes], None] | None = None,
         on_trail: Callable[[int, list[tuple[int, int, int]]], None] | None = None,
         on_meta: Callable[[int, bytes], None] | None = None,
+        device_topic: str | None = None,
+        local_key: str = "",
+        on_device_message: Callable[[dict[str, Any] | None], None] | None = None,
     ) -> None:
         self._params = params
+        # Optional second topic: encrypted messages about the device itself.
+        self._device_topic = device_topic
+        self._local_key = local_key
+        self._on_device_message = on_device_message
+        self._device_mid: int | None = None
         self._on_pose = on_pose
         self._on_connect_result = on_connect_result
         # Optional raw-payload hook, invoked before decoding.
@@ -484,20 +557,45 @@ class TuyaMobileMQTT:
         if rc != 0:
             self.subscribed = False
         if self._on_connect_result is not None:
-            self._on_connect_result(rc)
+            try:
+                self._on_connect_result(rc)
+            except Exception:  # noqa: BLE001
+                _LOGGER.debug("on_connect_result callback raised", exc_info=True)
         if rc == 0:
             client.subscribe(self._params.sub_topic, qos=1)
+            if self._device_topic and self._device_mid is not None:
+                # Dropped before the answer: it must not cost the live stream.
+                _LOGGER.debug("Tuya mobile-MQTT: device topic given up")
+                self._device_topic = None
+            if self._device_topic:
+                _, self._device_mid = client.subscribe(self._device_topic, qos=1)
             _LOGGER.debug("Tuya mobile-MQTT connected; subscribed %s", self._params.sub_topic)
         else:
             _LOGGER.debug("Tuya mobile-MQTT CONNACK rc=%s (auth/session)", rc)
 
     def _handle_subscribe(self, client, userdata, mid, reason_codes=None, properties=None):
         """Record the SUBACK; CONNACK rc=0 alone only proves authentication."""
-        self.subscribed = True
+        if self._device_mid is not None and mid == self._device_mid:
+            self._device_mid = None
+            if any(getattr(code, "is_failure", False) for code in reason_codes or ()):
+                _LOGGER.debug("Tuya mobile-MQTT: device topic refused")
+            return
+        self.subscribed = not any(
+            getattr(code, "is_failure", False) for code in reason_codes or ()
+        )
         _LOGGER.debug("Tuya mobile-MQTT SUBACK for %s", self._params.sub_topic)
 
     def _handle_message(self, client, userdata, msg):
         payload = msg.payload or b""
+        if self._device_topic and getattr(msg, "topic", None) == self._device_topic:
+            if self._on_device_message is not None:
+                try:
+                    self._on_device_message(
+                        decode_device_message(payload, self._local_key)
+                    )
+                except Exception:  # noqa: BLE001
+                    _LOGGER.debug("on_device_message callback raised", exc_info=True)
+            return
         self.frames += 1
         self.last_frame_ts = time.time()
         # The decode callbacks log only on success; this separates "nothing
@@ -536,7 +634,8 @@ class TuyaMobileMQTT:
         # Map metadata: a short burst after subscribe and on every map change.
         if self._on_meta is not None:
             meta = mmi_frame_body(msg.payload)
-            if meta is not None and meta[2]:
+            # Empty bodies count too: they mark a channel that may hold nothing.
+            if meta is not None:
                 try:
                     self._on_meta(meta[0], meta[2])
                 except Exception:  # noqa: BLE001

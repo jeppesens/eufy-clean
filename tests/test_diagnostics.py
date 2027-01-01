@@ -23,6 +23,7 @@ async def test_diagnostics_output():
     coordinator.last_update_success = True
     coordinator.update_interval = None
     coordinator._consecutive_cloud_failures = 0
+    coordinator.cloud_layer_sizes = None
 
     hass = MagicMock()
     entry = MagicMock()

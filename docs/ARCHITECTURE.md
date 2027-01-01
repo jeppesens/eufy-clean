@@ -411,6 +411,7 @@ custom_components/robovac_mqtt/
 ├── websocket_api.py       map websocket commands (MAP_WS_CONTRACT.md)
 ├── _orphan_cleanup.py     removes registry entries for devices that disappeared
 ├── <platform>.py          the entity platforms listed above
+├── legacy_settings.py     plain settings of legacy robots, from their Tuya schema
 ├── api/
 │   ├── http.py            Eufy REST login and device discovery
 │   ├── cloud.py           login orchestration, API-type classification
@@ -425,6 +426,7 @@ custom_components/robovac_mqtt/
 │   ├── tuya_storage.py    map file download from Tuya cloud storage
 │   ├── tuya_mqtt.py       Tuya mobile MQTT: live pose, trail, map metadata
 │   ├── tuya_map.py        map blob decoder
+│   ├── live_layers.py     which zones and room settings are known for sure
 │   ├── local_tuya.py      Tuya LAN transport
 │   ├── map_stream.py      map decoding and PNG rendering
 │   └── map_geometry.py    map websocket payload builder

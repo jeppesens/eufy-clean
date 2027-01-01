@@ -26,6 +26,7 @@ from .const import API_TYPE_LEGACY, API_TYPE_NOVEL, API_TYPE_SCALAR, DOMAIN
 from .coordinator import EufyCleanCoordinator, VacuumState
 from .entity import filter_supported_entities
 from .errors import error_attributes, error_sensor_value
+from .legacy_settings import legacy_setting_entities, unread_setting_ids
 from .profiles import AccessorySpec, DeviceProfile, get_device_profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -55,7 +56,7 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][config_entry.entry_id]
     coordinators: list[EufyCleanCoordinator] = data["coordinators"]
 
-    entities = []
+    entities: list[SensorEntity] = []
 
     for coordinator in coordinators:
         _LOGGER.debug("Adding sensors for %s", coordinator.device_name)
@@ -403,6 +404,8 @@ async def async_setup_entry(
 
         entities.extend(filter_supported_entities(coordinator, sensors))
 
+        entities.extend(legacy_setting_entities(coordinator, "sensor"))
+
         # State = entry count, entries in attributes. Gated explicitly because
         # "legacy" reads as "novel" in the supported_api_types filter.
         if coordinator.api_type in (API_TYPE_SCALAR, API_TYPE_LEGACY):
@@ -427,7 +430,8 @@ async def async_setup_entry(
         hass,
         config_entry.entry_id,
         coordinators,
-        added_unique_ids={e.unique_id for e in entities if e.unique_id},
+        added_unique_ids={e.unique_id for e in entities if e.unique_id}
+        | unread_setting_ids(coordinators),
         platform="sensor",
     )
 

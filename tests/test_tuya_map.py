@@ -148,6 +148,127 @@ def test_rejects_non_map_input():
         parse_map_blob(b"definitely not a map")
 
 
+def old_header_blob(
+    rows: list[bytes], trailer: bytes = b"", origin: tuple[int, int] = (64, 128)
+) -> bytes:
+    """The magic-less X8 layout: header at 0 with a dock cell, rows bottom-up."""
+    raw = b"".join(rows) + trailer
+    block = lz4_literals(raw)
+    return (
+        struct.pack(">HBBHHhhhh", 7, 1, 0, len(rows[0]), len(rows), *origin, 2, 1)
+        + struct.pack(">II", len(block), len(raw))
+        + block
+    )
+
+
+def parse_x8(blob):
+    return parse_map_blob(blob, y_up=True)
+
+
+def test_reads_the_old_header_without_magic():
+    rows = [b"\x00\x00\xff", b"\x04\x04\x04"]
+    parsed = parse_x8(old_header_blob(rows, trailer=bytes([5, 0, 1, 0, 0, 4, 6, 1, 0, 3, 65])))
+    assert (parsed.map_id, parsed.width, parsed.height) == (7, 3, 2)
+    assert (parsed.origin_x, parsed.origin_y) == (64, 128)
+    assert parsed.grid == rows[1] + rows[0]
+    assert [(room.id, room.name, room.cell_count) for room in parsed.rooms] == [(0, "", 2), (1, "", 3)]
+
+
+def test_the_old_header_holds_the_dock_as_it_is():
+    blob = old_header_blob([b"\x00\x00"], origin=(-120, 300))
+    assert parse_x8(blob).dock_pose == (2, 1, 0)
+    assert parse_x8(blob).has_layers is False
+    without = blob[:12] + struct.pack(">hh", -10, -10) + blob[16:]
+    assert parse_x8(without).dock_pose is None
+
+
+def test_the_ev_models_store_their_rows_top_down():
+    rows = [b"\x00\x00\xff", b"\x04\x04\x04"]
+    parsed = parse_map_blob(old_header_blob(rows), top_down=True)
+    assert parsed.grid == rows[0] + rows[1]
+    assert parsed.y_up is False
+    # Counted from the grid corner.
+    assert parsed.dock_pose == (2, 1, 0)
+    assert parse_x8(old_header_blob(rows)).y_up is True
+
+
+def test_the_old_trailer_gives_names_walls_and_zones():
+    names = bytes([6, 2, 0, 5]) + b"Den" + bytes([1, 6]) + b"Hall"
+    map_name = bytes([7, 2]) + b"up"
+    wall = bytes([2, 1]) + struct.pack(">4h", -10, 20, 30, -40)
+    zone = bytes([3, 1]) + struct.pack(">8h", 0, 0, 10, 0, 10, 10, 0, 10)
+    rows = [b"\x00\x00", b"\x04\x04"]
+    parsed = parse_x8(old_header_blob(rows, trailer=names + map_name + wall + zone))
+    assert parsed.room_names == {0: "Den", 1: "Hall"}
+    assert parsed.virtual_walls == [(-10, 20, 30, -40)]
+    assert parsed.forbidden_zones == [(0, 0, 10, 0, 10, 10, 0, 10)]
+    # Other layers may exist without being in the file.
+    assert parsed.has_layers is False
+
+
+@pytest.mark.parametrize("cut", range(1, 9))
+def test_a_cut_off_old_trailer_keeps_what_came_before(cut):
+    names = bytes([6, 1, 0, 5]) + b"Den"
+    wall = bytes([2, 1]) + struct.pack(">4h", -10, 20, 30, -40)
+    parsed = parse_x8(old_header_blob([b"\x00\x00"], trailer=(names + wall)[:-cut]))
+    assert parsed.room_names == {0: "Den"}
+    assert not parsed.virtual_walls
+
+
+def test_records_of_the_running_job_are_skipped():
+    point = struct.pack(">2h", 5, 6)
+    trailer = (
+        bytes([1, 2, 9, 9, 9, 2]) + point * 2 + bytes([9, 9, 9, 0])
+        + bytes([4, 1, 2]) + point * 4
+        + bytes([5, 1, 2]) + point
+        + bytes([6, 1, 0, 5]) + b"Den"
+        + bytes([8, 1]) + struct.pack(">8h", 0, 0, 10, 0, 10, 10, 0, 10)
+    )
+    parsed = parse_x8(old_header_blob([b"\x00\x00"], trailer=trailer))
+    assert parsed.room_names == {0: "Den"}
+    assert parsed.ban_mop_zones == [(0, 0, 10, 0, 10, 10, 0, 10)]
+
+
+@pytest.mark.parametrize("trailer", [b"\x01\x01\x09\x09", b"\x01\x01\x09\x09\x09\x02\x00"])
+def test_a_cut_off_job_record_ends_the_trailer(trailer):
+    assert parse_x8(old_header_blob([b"\x00\x00"], trailer=trailer)).room_names == {}
+
+
+@pytest.mark.parametrize("dock", [(-10, 5), (5, -10)])
+def test_one_missing_dock_coordinate_is_no_dock(dock):
+    blob = old_header_blob([b"\x00\x00"])
+    blob = blob[:12] + struct.pack(">hh", *dock) + blob[16:]
+    assert parse_x8(blob).dock_pose is None
+
+
+def test_other_models_read_the_old_header_as_before():
+    names = bytes([6, 1, 0, 5]) + b"Den"
+    rows = [b"\x00\x00", b"\x04\x04"]
+    parsed = parse_map_blob(old_header_blob(rows, origin=(-120, 300), trailer=names))
+    assert parsed.grid == rows[1] + rows[0]
+    assert parsed.dock_pose == (-118, 301, 0)
+    assert parsed.room_names == {}
+    assert parsed.y_up is False
+
+
+def test_a_section_with_a_cut_off_record_is_dropped():
+    walls = bytes([2, 2]) + struct.pack(">8h", *range(8))
+    parsed = parse_x8(old_header_blob([b"\x00\x00"], trailer=walls[:-1]))
+    assert not parsed.virtual_walls
+
+
+def test_the_origin_can_be_negative():
+    parsed = parse_x8(old_header_blob([b"\x00\x00"], origin=(-120, -300)))
+    assert (parsed.origin_x, parsed.origin_y) == (-120, -300)
+    blob = build_blob(grid=simple_grid(10, 8, {}), width=10, height=8, origin=(-120 & 0xFFFF, 64))
+    assert (parse_x8(blob).origin_x, parse_x8(blob).origin_y) == (-120, 64)
+
+
+def test_rejects_a_long_blob_that_is_no_map():
+    with pytest.raises(TuyaMapError):
+        parse_map_blob(b"<?xml version='1.0'?><Error>AccessDenied</Error>" * 2)
+
+
 def test_rejects_truncated_header():
     with pytest.raises(TuyaMapError, match="truncated"):
         parse_map_blob(b"0pam" + b"\x00" * 4)

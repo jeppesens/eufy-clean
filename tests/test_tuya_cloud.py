@@ -1,5 +1,6 @@
 """Unit tests for api/tuya_cloud.py: Tuya Cloud API client."""
 
+import asyncio
 import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -304,6 +305,36 @@ async def test_get_device_found():
         result = await client.get_device("dev2")
 
     assert result == {"15": "Charging", "104": 100}
+
+
+@pytest.mark.asyncio
+async def test_get_device_can_skip_the_cached_list():
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    answers = iter([[{"devId": "dev1", "dps": {"104": n}}] for n in (1, 2)])
+
+    async def request(action, **_kwargs):
+        return next(answers) if "shared" in action else []
+
+    with patch.object(client, "request", side_effect=request):
+        assert await client.get_device("dev1") == {"104": 1}
+        assert await client.get_device("dev1") == {"104": 1}
+        assert await client.get_device("dev1", force=True) == {"104": 2}
+        assert await client.get_device("dev1") == {"104": 2}
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_reads_share_one_device_list():
+    client = TuyaCloudClient("EU", websession=MagicMock())
+    calls = []
+
+    async def request(action, **_kwargs):
+        calls.append(action)
+        await asyncio.sleep(0)
+        return [{"groupId": 1}] if "location" in action else [{"devId": "a", "dps": {}}]
+
+    with patch.object(client, "request", side_effect=request):
+        await asyncio.gather(client.get_device("a"), client.get_device("a"))
+    assert len(calls) == 3
 
 
 @pytest.mark.asyncio

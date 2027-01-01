@@ -118,6 +118,9 @@ EUFY_CLEAN_DEVICES = {
     "T2259": "RoboVac G32",
     "T2261": "RoboVac X8 Hybrid",
     "T2262": "RoboVac X8",
+    # Listed with their suffix: their map has another form.
+    "T2261EV": "RoboVac X8 Hybrid",
+    "T2262EV": "RoboVac X8",
     "T2266": "Robovac X8 Pro",
     "T2267": "RoboVac L60",
     "T2268": "Robovac L60 Hybrid",
@@ -735,6 +738,11 @@ LEGACY_STAT_DPS_BY_CODE = {
     "ClearTotalArea": "120",  # m²
     "consumables": LEGACY_DPS_MAP["CONSUMABLES"],
 }
+
+# Schema codes of the settings and states shown as they are (``legacy_settings.py``).
+LEGACY_SETTING_CODES = frozenset(
+    {"BoostIQ", "Loudness", "MopWater", "CleanType", "waterTankStatus", "mopStatus", "rssi"}
+)
 
 # Legacy DPS 15 status -> activity. "CC_" = return-to-charge mid-job, then resume.
 LEGACY_WORK_STATUS_MAP = {

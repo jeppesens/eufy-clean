@@ -57,7 +57,8 @@ EufyCleanCard (HTMLElement, shadow DOM, no build step, no framework)
 Modes that need a map surface are hidden when there is none, and the mode bar disappears
 entirely if neither a map nor accessories are available. `nogo` and `wall` also need the
 vacuum's `nogo_zones_supported` attribute to be `true` (only on robots that accept
-`set_nogo_zones`). A configured mode the card cannot offer falls back to `rooms`. Every
+`set_nogo_zones`, and on the X8 and X8 Hybrid only once a clean has delivered the zones
+the robot stores). A configured mode the card cannot offer falls back to `rooms`. Every
 gesture belongs to the mode that began it: switching modes drops any in-flight drag, tap
 and pointer state, and staged deletions and moves. Unsaved shapes stay with the mode that
 drew them and are sent only from it.

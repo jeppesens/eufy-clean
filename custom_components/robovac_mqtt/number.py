@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import API_TYPE_LEGACY, API_TYPE_NOVEL, DOMAIN
 from .coordinator import EufyCleanCoordinator
 from .entity import filter_supported_entities
+from .legacy_settings import legacy_setting_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,13 +34,14 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][config_entry.entry_id]
     coordinators: list[EufyCleanCoordinator] = data["coordinators"]
 
-    entities = []
+    entities: list[NumberEntity] = []
 
     for coordinator in coordinators:
         _LOGGER.debug("Adding number entities for %s", coordinator.device_name)
 
         # legacy (plain-value) devices have no station support
         if coordinator.api_type == API_TYPE_LEGACY:
+            entities.extend(legacy_setting_entities(coordinator, "number"))
             continue
 
         entities.extend(

@@ -6,6 +6,7 @@ request signing plus the RSA-encrypted loginEx flow.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -69,8 +70,8 @@ def parse_device_schema(raw_schema: Any) -> dict[str, dict[str, Any]]:
             continue
         prop = entry.get("property") or {}
         schema[str(entry["id"])] = {
-            "code": entry.get("code", ""),
-            "mode": entry.get("mode", ""),
+            "code": str(entry.get("code") or ""),
+            "mode": str(entry.get("mode") or ""),
             "type": prop.get("type", ""),
             "range": list(prop.get("range", [])),
             "unit": prop.get("unit", ""),
@@ -185,6 +186,7 @@ class TuyaCloudClient:
         # Short-lived memo for the account-wide device list; see get_device_list.
         self._device_list_cache: list[dict[str, Any]] | None = None
         self._device_list_cached_at: float = 0.0
+        self._device_list_lock = asyncio.Lock()
 
     async def login(self, eufy_user_id: str) -> str:
         """Log in via Tuya's loginEx flow using the Eufy user_id.
@@ -314,37 +316,39 @@ class TuyaCloudClient:
 
         Three sequential calls, so memoized; ``force=True`` bypasses.
         """
-        now = time.monotonic()
-        if (
-            not force
-            and self._device_list_cache is not None
-            and now - self._device_list_cached_at < _DEVICE_LIST_TTL
-        ):
-            return self._device_list_cache
+        # One at a time, or a slow older answer could replace a newer one.
+        async with self._device_list_lock:
+            now = time.monotonic()
+            if (
+                not force
+                and self._device_list_cache is not None
+                and now - self._device_list_cached_at < _DEVICE_LIST_TTL
+            ):
+                return self._device_list_cache
 
-        groups = await self.request("tuya.m.location.list")
-        all_devices: list[dict[str, Any]] = []
+            groups = await self.request("tuya.m.location.list")
+            all_devices: list[dict[str, Any]] = []
 
-        for group in groups or []:
-            gid = group.get("groupId")
-            if not gid:
-                continue
+            for group in groups or []:
+                gid = group.get("groupId")
+                if not gid:
+                    continue
 
-            devices = await self.request(
-                "tuya.m.my.group.device.list", gid=gid
-            )
-            all_devices.extend(devices or [])
-            _LOGGER.debug("Tuya group %s: %d devices", gid, len(devices or []))
-            break  # Upstream only processes first group
+                devices = await self.request(
+                    "tuya.m.my.group.device.list", gid=gid
+                )
+                all_devices.extend(devices or [])
+                _LOGGER.debug("Tuya group %s: %d devices", gid, len(devices or []))
+                break  # Upstream only processes first group
 
-        # Shared devices are account-level, not group-scoped
-        shared = await self.request("tuya.m.my.shared.device.list")
-        all_devices.extend(shared or [])
+            # Shared devices are account-level, not group-scoped
+            shared = await self.request("tuya.m.my.shared.device.list")
+            all_devices.extend(shared or [])
 
-        _LOGGER.debug("Tuya get_device_list: total %d devices", len(all_devices))
-        self._device_list_cache = all_devices
-        self._device_list_cached_at = now
-        return all_devices
+            _LOGGER.debug("Tuya get_device_list: total %d devices", len(all_devices))
+            self._device_list_cache = all_devices
+            self._device_list_cached_at = now
+            return all_devices
 
     async def get_device_schema(self, device_id: str) -> dict[str, dict[str, Any]]:
         """Fetch a device's DPS schema; only the per-device record has it.
@@ -396,9 +400,11 @@ class TuyaCloudClient:
             "session": p2p.get("session") or {},
         }
 
-    async def get_device(self, device_id: str) -> dict[str, Any] | None:
-        """Poll a single device's state (DPS) from Tuya Cloud."""
-        devices = await self.get_device_list()
+    async def get_device(
+        self, device_id: str, *, force: bool = False
+    ) -> dict[str, Any] | None:
+        """Poll a single device's state (DPS) from Tuya Cloud; ``force`` skips the cache."""
+        devices = await self.get_device_list(force=force)
         for device in devices:
             if device.get("devId") == device_id:
                 dps = device.get("dps", {})

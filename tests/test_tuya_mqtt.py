@@ -481,6 +481,15 @@ def test_decode_map_param_is_little_endian():
     }
 
 
+@pytest.mark.parametrize("fmt", ["<iiiiii", "<IIHxxHxxII"], ids=["32-bit", "16-bit"])
+def test_decode_map_param_reads_a_negative_origin(fmt):
+    x, y = (-120, -300) if "H" not in fmt else (-120 & 0xFFFF, -300 & 0xFFFF)
+    param = tm.decode_map_param(struct.pack(fmt, 40, 50, x, y, 20, 20))
+    assert param is not None
+    assert (param["width"], param["height"]) == (40, 50)
+    assert (param["origin_x"], param["origin_y"]) == (-120, -300)
+
+
 def test_decode_map_param_rejects_short_body():
     assert tm.decode_map_param(b"\x00" * 8) is None
 

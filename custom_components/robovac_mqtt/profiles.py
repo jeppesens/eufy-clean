@@ -307,6 +307,27 @@ SCALAR_ACCESSORIES: dict[str, AccessorySpec] = {
     "sensor_usage": SCALAR_SENSOR,
 }
 
+LEGACY_SENSOR_35H = AccessorySpec(
+    attr_name="sensor_usage",
+    sensor_id="sensor_remaining",
+    sensor_name="Sensor Remaining",
+    button_id="_reset_sensors",
+    button_name="Reset Sensors",
+    icon="mdi:eye-outline",
+    max_life_hours=35,
+    is_maintenance=True,
+    proto_type=ConsumableRequest.SENSOR,
+    legacy_key="SS",
+)
+
+# X8 and X8 Hybrid (T2262, T2261) on Tuya: the eufy app's accessory table.
+LEGACY_X8_ACCESSORIES: dict[str, AccessorySpec] = {
+    "filter_usage": LEGACY_FILTER_200H,
+    "main_brush_usage": replace(LEGACY_ROLLING_BRUSH_360H, max_life_hours=450),
+    "side_brush_usage": replace(LEGACY_SIDE_BRUSH_180H, max_life_hours=250),
+    "sensor_usage": LEGACY_SENSOR_35H,
+}
+
 LEGACY_X8_PRO_ACCESSORIES: dict[str, AccessorySpec] = {
     "filter_usage": LEGACY_FILTER_200H,
     "main_brush_usage": LEGACY_ROLLING_BRUSH_360H,
@@ -482,12 +503,22 @@ MODEL_PROFILES: dict[str, DeviceProfile] = {
 }
 
 
+# Models sold with either protocol, whose MODEL_PROFILES entry is the other one.
+LEGACY_ACCESSORIES_BY_MODEL: dict[str, dict[str, AccessorySpec]] = {
+    "T2261": LEGACY_X8_ACCESSORIES,
+    "T2262": LEGACY_X8_ACCESSORIES,
+}
+
+
 def _legacy_specs() -> list[AccessorySpec]:
     """Every accessory spec that carries a legacy DPS 116 key."""
     return [
         spec
-        for profile in MODEL_PROFILES.values()
-        for spec in profile.accessories.values()
+        for accessories in (
+            *(profile.accessories for profile in MODEL_PROFILES.values()),
+            *LEGACY_ACCESSORIES_BY_MODEL.values(),
+        )
+        for spec in accessories.values()
         if spec.legacy_key
     ]
 
@@ -533,7 +564,7 @@ def get_device_profile(model: str, api_type: str) -> DeviceProfile:
         return DeviceProfile(
             model=model,
             api_type=API_TYPE_LEGACY,
-            accessories={},
+            accessories=LEGACY_ACCESSORIES_BY_MODEL.get(model[:5], {}),
         )
 
     return DeviceProfile(

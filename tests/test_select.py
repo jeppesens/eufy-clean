@@ -394,6 +394,7 @@ async def test_legacy_coordinator_excludes_novel_only_selects():
     coordinator.device_name = "Legacy Vac"
     coordinator.device_model = "T2210"
     coordinator.api_type = "legacy"
+    coordinator.tuya_schema = {}
     coordinator.connection_type = "cloud"
     coordinator.receives_map = False
     coordinator.room_name_overrides = {}
@@ -440,6 +441,7 @@ async def test_legacy_gets_the_room_select_even_with_no_rooms_yet():
     coordinator.device_name = "Legacy Vac"
     coordinator.device_model = "T2210"
     coordinator.api_type = "legacy"
+    coordinator.tuya_schema = {}
     coordinator.connection_type = "cloud"
     coordinator.room_name_overrides = {}
     coordinator.data = VacuumState()  # no rooms: the fetch failed

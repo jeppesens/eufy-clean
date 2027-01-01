@@ -848,8 +848,13 @@ class EufyLogin:
             await self._tuya_relogin(sid)
             return await client.get_rtc_config(device_id)
 
-    async def getCloudDevice(self, device_id: str) -> dict[str, Any] | None:
-        """Poll a cloud device's DPS; on a session error re-login and retry once."""
+    async def getCloudDevice(
+        self, device_id: str, *, force: bool = False
+    ) -> dict[str, Any] | None:
+        """Poll a cloud device's DPS; on a session error re-login and retry once.
+
+        ``force`` asks the cloud even when a recent answer is cached.
+        """
         client = self.tuya_client
         if not client:
             _LOGGER.warning("Cannot poll cloud device: no Tuya client")
@@ -857,7 +862,7 @@ class EufyLogin:
 
         sid = client.sid
         try:
-            result = await client.get_device(device_id)
+            result = await client.get_device(device_id, force=force)
             _LOGGER.debug(
                 "Cloud device %s poll: %s",
                 device_id,
@@ -871,11 +876,10 @@ class EufyLogin:
             _LOGGER.debug("Cloud device %s poll failed: %s; re-logging in", device_id, e)
             try:
                 await self._tuya_relogin(sid)
-                return await client.get_device(device_id)
+                return await client.get_device(device_id, force=force)
             except Exception as retry_err:
                 _LOGGER.warning(
-                    "Failed to poll cloud device %s after re-login: %s",
-                    device_id,
+                    "Failed to poll a cloud device after re-login: %s",
                     retry_err,
                 )
                 return None

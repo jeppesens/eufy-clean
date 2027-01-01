@@ -182,6 +182,8 @@ class MapData:
     # Room outline polygons ``{real_room_id: [(col, row), ...]}`` in the stored grid
     # frame of ``raw_pixels``. Legacy only, from the live 0x65 ``ROOM`` channel.
     room_polygons: dict[int, list[tuple[float, float]]] = field(default_factory=dict)
+    # Which way world positions convert to cells (legacy only), see ``blob_to_cell``.
+    y_up: bool = False
 
     def room_id_at_normalized(self, nx: float, ny: float) -> int | None:
         """Return the room id at a normalized point on the rendered map, or None.
@@ -221,24 +223,55 @@ class MapData:
         return None
 
 
+def blob_to_cell(
+    x: float, y: float, *, origin_x: int, origin_y: int, height: int, y_up: bool
+) -> tuple[float, float]:
+    """A 0.5 cm world position of a Tuya map as a cell of ``MapData``'s bottom-up grid.
+
+    The T2266 adds the origin and counts rows from the top of the picture. With
+    ``y_up`` (T2261/T2262) the origin is the lower left corner: it is subtracted and
+    rows count from the bottom.
+    """
+    if y_up:
+        return (
+            (x - origin_x) / _TUYA_UNITS_PER_CELL,
+            (y - origin_y) / _TUYA_UNITS_PER_CELL - 1,
+        )
+    return (
+        (x + origin_x) / _TUYA_UNITS_PER_CELL,
+        height - 1 - (y + origin_y) / _TUYA_UNITS_PER_CELL,
+    )
+
+
+def cell_to_blob(
+    column: float, row: float, *, origin_x: int, origin_y: int, height: int, y_up: bool
+) -> tuple[float, float]:
+    """The inverse of :func:`blob_to_cell`."""
+    if y_up:
+        return (
+            column * _TUYA_UNITS_PER_CELL + origin_x,
+            (row + 1) * _TUYA_UNITS_PER_CELL + origin_y,
+        )
+    return (
+        column * _TUYA_UNITS_PER_CELL - origin_x,
+        (height - 1 - row) * _TUYA_UNITS_PER_CELL - origin_y,
+    )
+
+
 def room_polygons_to_cells(
     polygons: dict[int, list[tuple[int, int]]],
     *,
     origin_x: int,
     origin_y: int,
     height: int,
+    y_up: bool = False,
 ) -> dict[int, list[tuple[float, float]]]:
-    """Convert 0x65 ``ROOM`` outline polygons into stored-frame grid cells.
-
-    Vertices arrive in the blob's 0.5 cm *world* frame, so a top-down cell is
-    ``(v + origin) / 10``; the row is flipped to match ``MapData``'s bottom-up grid.
-    """
+    """Convert 0x65 ``ROOM`` outline polygons into stored-frame grid cells."""
     out: dict[int, list[tuple[float, float]]] = {}
     for room_id, points in polygons.items():
         cells = [
-            (
-                (x + origin_x) / _TUYA_UNITS_PER_CELL,
-                (height - 1) - (y + origin_y) / _TUYA_UNITS_PER_CELL,
+            blob_to_cell(
+                x, y, origin_x=origin_x, origin_y=origin_y, height=height, y_up=y_up
             )
             for x, y in points
         ]
@@ -273,24 +306,32 @@ def map_data_from_tuya_map(tuya_map: TuyaMap) -> MapData:
         if value:
             packed[index >> 2] |= value << ((index & 3) * 2)
 
-    # Dock pose is 0.5 cm units in the blob's top-down frame; flip the row like the
-    # grid planes above.
+    def _cell(bx: int, by: int) -> tuple[float, float]:
+        return blob_to_cell(
+            bx, by, origin_x=tuya_map.origin_x, origin_y=tuya_map.origin_y,
+            height=height, y_up=tuya_map.y_up,
+        )
+
+    # Without ``y_up`` the dock is in 0.5 cm units from the grid corner; flip the row
+    # like the grid planes above.
     dock_pixel: tuple[int, int] | None = None
     if tuya_map.dock_pose is not None:
         dock_x, dock_y, _theta = tuya_map.dock_pose
-        dock_pixel = (
-            round(dock_x / _TUYA_UNITS_PER_CELL),
-            height - 1 - round(dock_y / _TUYA_UNITS_PER_CELL),
-        )
+        if tuya_map.y_up:
+            dock_col, dock_row = _cell(dock_x, dock_y)
+            dock_pixel = (round(dock_col), round(dock_row))
+        else:
+            dock_pixel = (
+                round(dock_x / _TUYA_UNITS_PER_CELL),
+                height - 1 - round(dock_y / _TUYA_UNITS_PER_CELL),
+            )
 
-    # Walls and zones are 0.5 cm units in a *world* frame: a cell is
-    # ``(coord + origin) / 10``, row pre-flipped to cancel render_map_png's Y-flip.
+    # Walls and zones are in the world frame of the poses.
     # ``_RENDER_RES`` mirrors ``MapData.resolution``'s default (unset on this path).
     _RENDER_RES = 5
 
     def _geom(bx: int, by: int) -> tuple[float, float]:
-        column = (bx + tuya_map.origin_x) / _TUYA_UNITS_PER_CELL
-        row = height - 1 - (by + tuya_map.origin_y) / _TUYA_UNITS_PER_CELL
+        column, row = _cell(bx, by)
         return (
             tuya_map.origin_x + column * _RENDER_RES,
             tuya_map.origin_y + row * _RENDER_RES,
@@ -324,6 +365,7 @@ def map_data_from_tuya_map(tuya_map: TuyaMap) -> MapData:
             for zone in tuya_map.ban_mop_zones
         ],
         dock_pixel=dock_pixel,
+        y_up=tuya_map.y_up,
     )
 
 

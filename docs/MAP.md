@@ -92,6 +92,14 @@ No datapoint carries the map. The map lives as an object in Tuya cloud storage, 
 2. `smartlife.m.dev.storage.config.get` — obtain short-lived S3 credentials;
 3. a SigV4 presigned `GET` for the object itself.
 
+For the X8 and X8 Hybrid the map in use is the fixed path `<common>/layout/lay.bin`, where
+`<common>` comes with the storage credentials, as in the eufy app. The files they list are
+saved maps, which can be older. That file has no version to compare, so it is downloaded
+again at start and after each clean.
+
+A saved map starts with 64 bytes of text, `<start>_<end>_<minutes>_<area>_<map length>_<trail
+length>_` padded with zeros, then holds the map and the trail (verified on a T2266).
+
 Both API calls are undocumented and their field names are unstable, so lookups accept
 every known alias and the whole path degrades cleanly to "no map" rather than raising.
 
@@ -106,17 +114,62 @@ every known alias and the whole path degrades cleanly to "no map" rather than ra
 - a trailer of tagged sections carrying the room table, virtual walls, forbidden zones
   and no-mop zones.
 
+The X8's file has no magic: its header starts at byte 0 and also holds the dock, and its
+rows are stored in the opposite order (not on the EV models). Its trailer can be empty and
+starts right after the grid. Names, zones, walls and room settings then come from these
+other places:
+
+- the live stream (below), kept in `.storage`, because a parked robot does not send them
+  again, and dropped when a file with another map id arrives;
+- a map file the robot announces (*Announced map files*), kept in the same way;
+- the cloud's copy, `tuya.m.device.media.detail` with a channel number of the stream as
+  `mapId` and the `subRecordId` of `tuya.m.device.media.latest`. It fills only what the
+  robot itself has not sent, and never counts as known for a save (see *Map operations*);
+- room names only: the listed saved copy of the same map id, when neither the map file nor
+  one of the others has any. That an X8 stores names there is not verified.
+
+### Announced map files
+
+The eufy app also loads a map file when an X8 announces one. The message comes on the
+MQTT topic `smart/mb/in/<device_id>`, encrypted with the device's local key (version 2.2:
+AES-ECB with a CRC32, version 2.3: AES-GCM), as protocol 601 with the storage path in
+`data.mapPath`. `api/tuya_mqtt.py` reads it on the connection of the live stream, for the
+X8 and X8 Hybrid only. If the broker drops the connection over this topic, the next one
+goes without it. Version 2.3 and the access to the topic are verified on a T2266, protocol
+601 on a T2261 (one sample, at the start of a clean, its file held no names or zones);
+version 2.2 is declared from the eufy app, not verified on hardware.
+
+Names in an announced file replace those held. Its zones and walls do so only while that
+kind is not known, because the file can be older than the last save. They are shown but
+never count as known for a save (see *Map operations*). Names and zones held from an
+announced file also win over a stored file read later, until the next announcement, live
+burst or file of another map.
+
+### Coordinates
+
+Positions are in 0.5 cm, ten to a cell. `blob_to_cell` in `api/map_stream.py` converts
+them, by `MapData.y_up`, and `cell_to_blob` back. Rows are counted from the top of the
+picture:
+
+| Map | column | row |
+|-----|--------|-----|
+| X8 Pro and other models, X8 EV models | `(x + origin_x) / 10` | `(y + origin_y) / 10` |
+| X8, X8 Hybrid (`y_up`) | `(x - origin_x) / 10` | `height - (y - origin_y) / 10` |
+
+With `y_up` the robot, the trail, the dock and the zones all use this one frame.
+
 Decompression is bounded (maximum dimensions and a decompression-ratio budget), because
 the blob is attacker-influenceable input.
 
 ### Freshness
 
 The map id is in the file's header; commands that name a map use it.
-No datapoint announces a map change: the device rewrites the stored object silently,
-including at the *start* of a clean, not only after one. The coordinator therefore:
+No datapoint announces a rewrite: the device rewrites the stored object silently,
+including at the *start* of a clean, not only after one. Loading another map is reported
+on DPS 124 (`loadMap`), but the file can follow later. The coordinator therefore:
 
 - compares the stored file's modification time and name at startup, and polls them after
-  the robot stops;
+  the robot stops; a file without them, as on the X8, is downloaded each time;
 - repeats a first download that failed at most every five minutes, and caps consecutive
   failed checks, so a broken map cannot turn into a login storm;
 - keeps the map id with the stored map, and downloads again when a stored map has none.
@@ -131,7 +184,7 @@ session derived from the Thing SDK login. Frames are plaintext and start `55 aa`
 
 | Channel | Content |
 |---------|---------|
-| `0x64` | map parameters: dimensions, origin and dock, as six little-endian uint32 |
+| `0x64` | map parameters: dimensions, origin and dock, as six little-endian uint32; the X8 sends another form, which is not read |
 | `0x65` | room outline polygons, per room |
 | `0x67` | the dense cleaning path |
 | `0x68` | forbidden zones — one four-corner quad each, 0.5 cm units |
@@ -140,10 +193,11 @@ session derived from the Thing SDK login. Frames are plaintext and start `55 aa`
 | `0x6e` | no-mop zones |
 | `0x70` / `0x71` | per-room custom settings, and the master switch that enables them |
 | `0x72` / `0x73` | selective-room selection and cleaning order |
+| `0x74` | an angle the robot stores for the map, in milliradians; not used, as in the eufy app |
 | `0x75` | the dock pose |
 
 **Pose (`0x6c`)** is a bare length-prefixed `Pose`: `x`/`y` in 0.5 cm, `theta` in
-milliradians, relative to the dock.
+milliradians, relative to the dock (with `y_up`, a position on the map).
 
 **Trail (`0x67`)** is a dense stream of points, one 32-bit big-endian bitfield each:
 two 15-bit sign-magnitude coordinates (Y then X) plus a two-bit type in the high bits —
@@ -151,7 +205,8 @@ two 15-bit sign-magnitude coordinates (Y then X) plus a two-bit type in the high
 no separate transform and no anchoring to the last known pose. The frame header carries a
 cumulative byte offset, which is what lets the coordinator detect a gap.
 
-**Placement.** Both convert to grid cells the same way:
+**Placement.** With `y_up` both are positions in the map's own frame (see *Coordinates*).
+Elsewhere both convert to grid cells the same way:
 
 ```
 col = dock_col + x / 10
@@ -165,15 +220,18 @@ marks the dock contacts.
 
 - The device publishes **only while the robot is moving**. A parked robot is silent, and
   silence is not an error.
-- **A cleared category is announced by silence**, not by an empty frame: if no-go zones
-  are deleted, the channel simply stops carrying them.
+- When it starts to move, it sends an empty **marker** frame on every channel, then the
+  channels that hold data, and ends with the dock pose.
+- **A cleared category is announced by silence**: its channel sends the marker and no
+  data. For a map file without a trailer the coordinator therefore takes a channel that
+  is still without data at the dock pose as empty. For other files the trailer decides.
 - The publish window **decays** mid-clean and is renewed by a periodic keepalive write
   (DPS 121) over the cloud; the coordinator sends it on a timer and gives up after a few
   consecutive failures rather than re-logging in forever.
 
 ### Frame changes
 
-The dock pose on `0x75` is **map-relative**, so when the device grows or rewrites the
+The dock pose on `0x75` is **map-relative** (it is not used with `y_up`), so when the device grows or rewrites the
 map the whole frame shifts underneath the points already held. The coordinator
 differences consecutive frames, re-projects the cells it is holding, and emits a trail
 `reset` — which is why a websocket client must draw the list it is given rather than
@@ -217,6 +275,18 @@ Two properties of that datapoint shape the API:
 Per-room settings behave the same way: `customRooms` is replace-all, and one unacceptable
 value voids the entire write. Room *renames* are the exception — they address a single
 room.
+
+Because of that, both writes are refused while the stored set is not known. A map file in
+the newer format carries it. Without one, `api/live_layers.py` follows the live stream:
+the zones count as known after a complete burst at the start of a clean, and no longer
+once DPS 124 reports a map edit made elsewhere, such as in the eufy app. That datapoint
+shows only the newest operation, so any change of it while Home Assistant was off counts
+as an edit too. It is read from the cloud right before each of these writes, and every
+30 s on the local transport, whose socket does not carry it.
+
+After another map was loaded, neither write is sent to such a robot until the file of a
+map with another id has arrived, or the file was read again after the end of a later
+clean. A restart of Home Assistant ends this too.
 
 The `set_nogo_zones` command (`vacuum.send_command`) therefore addresses existing
 shapes **by index** into the current geometry revision, refuses to move and remove the
@@ -264,7 +334,7 @@ This is the default; `client_render: false` in the card config pins the PNG.
 |---------|--------|
 | Blob download | `api/tuya_storage.py` |
 | Blob decode | `api/tuya_map.py` |
-| Live channels | `api/tuya_mqtt.py` |
+| Live channels | `api/tuya_mqtt.py`, `api/live_layers.py` |
 | Frame decode, `MapData`, PNG | `api/map_stream.py` |
 | Websocket payload | `api/map_geometry.py` |
 | Websocket commands | `websocket_api.py` |

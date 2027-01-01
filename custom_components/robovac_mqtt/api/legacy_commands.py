@@ -140,6 +140,13 @@ def _mode_command(
 
 
 def _build_start_auto(schema: Schema | None = None, **kwargs: Any) -> dict[str, Any]:
+    """Clean everything; ``by_map_op`` for robots that take ``autoClean`` on DPS 124."""
+    if kwargs.get("by_map_op") and _supports_map_ops(schema, "start_auto"):
+        return _map_command(
+            "autoClean",
+            {"cleanTimes": clamp_clean_times(kwargs.get("clean_times"))},
+            schema,
+        )
     return _mode_command(schema, "start_auto", "auto")
 
 
@@ -199,6 +206,11 @@ def _build_set_fan_speed(
 
 
 def _build_clean_spot(schema: Schema | None = None, **kwargs: Any) -> dict[str, Any]:
+    """Clean around the robot; ``by_map_op`` as in :func:`_build_start_auto`."""
+    if kwargs.get("by_map_op") and _supports_map_ops(schema, "clean_spot"):
+        return _map_command(
+            "spot", {"cleanTimes": clamp_clean_times(kwargs.get("clean_times"))}, schema
+        )
     return _mode_command(schema, "clean_spot", "Spot", "spot")
 
 

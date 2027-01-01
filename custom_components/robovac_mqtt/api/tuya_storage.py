@@ -16,6 +16,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 from urllib.parse import quote
 
@@ -38,6 +39,10 @@ _API_VERSIONS = ("1.0", "2.0")
 _MAP_FILE_RE = re.compile(r"(?:^|/)(\d+)-(show_map|map)_(\d+)$")
 _EXTEND_MAP_RE = re.compile(r"MAP_(\d+)", re.IGNORECASE)
 _LAYOUT_SUFFIX = "layout/lay.bin"
+
+# Map layers the X8 keeps in the cloud, by live channel number: no-go zones, walls,
+# names, robot position, no-mop zones, room settings and their switch.
+_CLOUD_LAYERS = (104, 105, 106, 108, 110, 112, 113)
 
 # The SDK renames some of these on the way through; accept every spelling.
 _ALIASES = {
@@ -72,6 +77,8 @@ class StorageConfig:
     bucket: str
     endpoint: str
     region: str
+    # Folder of the device's current map; not every response names it.
+    common_path: str = ""
 
     @property
     def valid(self) -> bool:
@@ -87,6 +94,8 @@ class StorageConfig:
         for candidate in (payload, payload.get("data"), payload.get("config"), payload.get("result")):
             if not isinstance(candidate, dict):
                 continue
+            path_config = candidate.get("pathConfig")
+            common = path_config.get("common") if isinstance(path_config, dict) else None
             config = cls(
                 access_key=_pick(candidate, "access_key"),
                 secret_key=_pick(candidate, "secret_key"),
@@ -95,6 +104,7 @@ class StorageConfig:
                 endpoint=_pick(candidate, "endpoint"),
                 # Tuya sets region to the endpoint host, not an AWS region.
                 region=_pick(candidate, "region") or _pick(candidate, "endpoint"),
+                common_path=common.strip("/") if isinstance(common, str) else "",
             )
             if config.valid:
                 return config
@@ -170,6 +180,14 @@ def _file_entries(listing: Any) -> list[Any]:
     return []
 
 
+def _entry_time(value: Any) -> int:
+    """The time of a listed file; 0 when it is not a number."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _scan_map_entries(
     items: list[Any], map_id: int | None = None
 ) -> tuple[tuple[int, int, str] | None, str | None]:
@@ -187,7 +205,7 @@ def _scan_map_entries(
         item_map_id: int | None = None
 
         if isinstance(item, dict):
-            entry_time = int(item.get("time") or 0)
+            entry_time = _entry_time(item.get("time"))
             extend = item.get("extend") or ""
             if m := _EXTEND_MAP_RE.search(str(extend)):
                 item_map_id = int(m.group(1))
@@ -254,8 +272,15 @@ class TuyaMapStorage:
         client: Any,
         websession: aiohttp.ClientSession,
         run_in_executor: Any | None = None,
+        y_up: bool = False,
+        top_down: bool = False,
+        current_only: bool = False,
     ) -> None:
         self._client = client
+        # The listed files are saved maps, never the one in use.
+        self._current_only = current_only
+        # How to read an old-header file.
+        self._parse = partial(parse_map_blob, y_up=y_up, top_down=top_down)
         self._websession = websession
         # Awaitable ``fn(callable, *args)``; optional, for use outside hass.
         self._run_in_executor = run_in_executor
@@ -311,6 +336,48 @@ class TuyaMapStorage:
         )
         return entries or []
 
+    async def async_map_layers(self, device_id: str) -> dict[int, bytes]:
+        """The map layers stored in the cloud, by live channel.
+
+        A layer has the form of the live message body, ``b""`` if the cloud holds
+        none; one that could not be read is left out.
+        """
+
+        async def ask(name: str, data: dict[str, Any]) -> Any:
+            try:
+                return await self._client.request(
+                    f"tuya.m.device.media.{name}",
+                    data={"devId": device_id, **data},
+                    version="3.0",
+                )
+            except Exception as err:  # noqa: BLE001 - the map is usable without layers
+                _LOGGER.debug(
+                    "Cloud map layer request %s %s failed: %s", name, data.get("mapId", ""), err
+                )
+                return None
+
+        latest = await ask("latest", {"start": "", "size": 500})
+        record = latest.get("subRecordId") if isinstance(latest, dict) else None
+        layers: dict[int, bytes] = {}
+        for layer in _CLOUD_LAYERS:
+            answer = await ask(
+                "detail",
+                {
+                    "mapId": str(layer), "start": "0", "size": 3000, "datatype": "0",
+                    "subRecordId": str(record if record is not None else 1),
+                },
+            )
+            rows = answer.get("dataList") if isinstance(answer, dict) else None
+            if not isinstance(rows, list):
+                continue
+            try:
+                body = b"".join(bytes.fromhex(row) for row in rows)
+            except (TypeError, ValueError):
+                _LOGGER.debug("Cloud map layer %d is not readable", layer)
+                continue
+            layers[layer] = body
+        return layers
+
     async def async_map_version(
         self, device_id: str, map_id: int | None = None
     ) -> str | None:
@@ -318,32 +385,72 @@ class TuyaMapStorage:
 
         None means "unknown" (empty listing or no map object), not "unchanged".
         """
+        if self._current_only:
+            return None
         entries = await self._list_files(device_id)
         if not entries:
             return None
         return map_version_token(entries, map_id)
 
-    async def async_fetch_map(
-        self, device_id: str, map_id: int | None = None
-    ) -> TuyaMap | None:
-        """Download and parse the device's current map, or None."""
-        entries = await self._list_files(device_id)
-        if not entries:
-            _LOGGER.debug("No stored files listed for %s", device_id)
+    async def async_fetch_saved_map(self, device_id: str, map_id: int) -> TuyaMap | None:
+        """The robot's saved copy of map ``map_id``; it can be older than the map in use."""
+        path = choose_map_path(await self._list_files(device_id), map_id)
+        if path is None or path.endswith(_LAYOUT_SUFFIX):
+            _LOGGER.debug("No saved copy of map %d listed for %s", map_id, device_id)
             return None
+        config = await self._get_config(device_id)
+        if config is None:
+            return None
+        saved = await self._load(device_id, config, path)
+        return saved if saved is not None and saved.map_id == map_id else None
 
-        path = choose_map_path(entries, map_id)
-        if path is None:
-            _LOGGER.debug("No map file among %d stored entries for %s", len(entries), device_id)
-            return None
+    async def async_fetch_map(
+        self, device_id: str, map_id: int | None = None, pushed_path: str | None = None
+    ) -> TuyaMap | None:
+        """Download and parse the device's current map, or None.
+
+        ``pushed_path`` is a file the robot announced; the listing is not read then.
+        """
+        entries: list[Any] = []
+        path = pushed_path
+        if not pushed_path and not self._current_only:
+            entries = await self._list_files(device_id)
+            path = choose_map_path(entries, map_id)
+            if path is None:
+                _LOGGER.debug("No map file among %d stored entries for %s", len(entries), device_id)
+                return None
+        if pushed_path:
+            # Announced once: a lapsed token would lose the file.
+            self._invalidate_config()
 
         config = await self._get_config(device_id)
         if config is None:
             _LOGGER.debug("No storage credentials; cannot download %s", path)
             return None
+        if path is None:
+            if not config.common_path:
+                _LOGGER.debug("No storage path for the map of %s", device_id)
+                return None
+            path = f"{config.common_path}/{_LAYOUT_SUFFIX}"
 
-        url = _sigv4_presign(config, path)
+        parsed = await self._load(device_id, config, path)
+        if parsed is None:
+            return None
+        # Off the listing already in hand: no second file-list call.
+        if pushed_path is None:
+            self.last_map_version = map_version_token(entries, map_id)
+        _LOGGER.debug(
+            "Fetched map %d for %s from %s: %d rooms",
+            parsed.map_id, device_id, path, len(parsed.rooms),
+        )
+        return parsed
+
+    async def _load(
+        self, device_id: str, config: StorageConfig, path: str
+    ) -> TuyaMap | None:
+        """Download and parse one map file."""
         try:
+            url = _sigv4_presign(config, path)
             async with self._websession.get(url, timeout=_DOWNLOAD_TIMEOUT) as resp:
                 if resp.status != 200:
                     _LOGGER.debug(
@@ -372,17 +479,8 @@ class TuyaMapStorage:
         try:
             # Grid-sized pure Python plus a decompressor: not on the loop.
             if self._run_in_executor is not None:
-                parsed = await self._run_in_executor(parse_map_blob, blob)
-            else:
-                parsed = parse_map_blob(blob)
+                return await self._run_in_executor(self._parse, blob)
+            return self._parse(blob)
         except TuyaMapError as err:
             _LOGGER.debug("Map blob for %s is unparsable: %s", device_id, err)
             return None
-
-        # Off the listing already in hand: no second file-list call.
-        self.last_map_version = map_version_token(entries, map_id)
-        _LOGGER.debug(
-            "Fetched map %d for %s from %s: %d rooms",
-            parsed.map_id, device_id, path, len(parsed.rooms),
-        )
-        return parsed
