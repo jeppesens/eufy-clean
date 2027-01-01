@@ -3800,7 +3800,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 if self.data.activity in ("docked", "idle") and self._dock_pixel is not None
                 else self._robot_pixel
             )
-            robot_trail = list(self._robot_trail) if self._robot_trail else None
+            # The last run stays on the picture until the next clean, also after a restart.
+            robot_trail = list(self._robot_trail or self.snapshot_previous_trail) or None
             robot_trail_types = (
                 self._trail_types_for(0, len(self._robot_trail)) if self._robot_trail else None
             )

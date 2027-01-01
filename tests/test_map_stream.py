@@ -1,8 +1,10 @@
 """Unit tests for api/map_stream.py: protocol parsing, LZ4 decompression, map render."""
 import json
+from unittest.mock import patch
 
 import pytest
 
+from custom_components.robovac_mqtt.api import map_stream
 from custom_components.robovac_mqtt.api.map_stream import (
     MapData,
     _dash,
@@ -313,6 +315,20 @@ def test_render_map_png_dashes_transit_differently():
     solid = render_map_png(map_data, robot_trail=trail, robot_trail_types=[0] * len(trail))
     dashed = render_map_png(map_data, robot_trail=trail, robot_trail_types=[1] * len(trail))
     assert solid != dashed
+
+
+def test_room_names_are_drawn_with_the_shared_label_font():
+    """One font for both renderers, so one fix reaches every robot's map."""
+    map_data = MapData(
+        raw_pixels=bytes([0b10101010] * 100), width=20, height=20, resolution=5,
+        room_pixels=bytes([1 << 2] * 400), room_outline_width=20, room_outline_height=20,
+        room_names={1: "Den"},
+    )
+    with patch.object(map_stream, "_font", wraps=map_stream._font) as font:
+        named = render_map_png(map_data)
+    font.assert_called_once()
+    map_data.room_names = {}
+    assert render_map_png(map_data) != named
 
 
 @pytest.mark.parametrize(("data", "size"), [(b"\x50ABC", 5), (b"\x11Z\x00\x00", 6), (b"\x11Z\x01\x00", 5), (b"\xf0", 1), (b"", 1)])

@@ -413,3 +413,53 @@ async def test_map_camera_only_created_where_a_map_arrives(
         added_unique_ids={*expected_unique_ids, "dev_camera"},
         platform="camera",
     )
+
+
+# ── The last run on the picture ─────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("activity", "trail", "drawn"),
+    [
+        ("docked", [], [(1, 1), (2, 2)]),
+        ("idle", [], [(1, 1), (2, 2)]),
+        ("docked", [(0, 0), (3, 3)], [(0, 0), (3, 3)]),
+        ("cleaning", [], None),
+        ("returning", [], None),
+        ("paused", [], None),
+    ],
+)
+async def test_the_picture_shows_the_last_run_until_the_next_clean(
+    live_hass, mock_login, activity, trail, drawn
+):
+    """After a restart only the stored last run is left to show."""
+    coordinator = _mapped(live_hass, mock_login)
+    coordinator.data.activity = activity
+    coordinator._previous_trail = [(1, 1), (2, 2)]
+    coordinator._robot_trail = trail
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.render_map_png", return_value=b"PNG"
+    ) as render, patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
+        coordinator._rerender_map()
+        await EufyMapCamera(coordinator).async_camera_image()
+    assert render.call_args.kwargs["robot_trail"] == drawn
+
+
+@pytest.mark.asyncio
+async def test_a_stored_run_is_on_the_picture_after_a_restart(live_hass, mock_login):
+    before = _mapped(live_hass, mock_login)
+    before.data.activity = "docked"
+    before._robot_trail = [(0, 1), (3, 1)]
+    await before._async_save_map_state()
+    stored = before._store.async_save.await_args[0][0]
+
+    pictures = []
+    for trail in (stored["robot_trail"], []):
+        again = _coordinator(live_hass, mock_login)
+        again._store.async_load = AsyncMock(return_value={**stored, "robot_trail": trail})
+        await again.async_load_storage()
+        assert again._robot_trail == []
+        pictures.append(await EufyMapCamera(again).async_camera_image())
+    assert pictures[0] and pictures[1]
+    assert pictures[0] != pictures[1]

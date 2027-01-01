@@ -12,12 +12,12 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw
 
 from ..const import DEFAULT_TRAIL_COLOR
 from ..proto.cloud import stream_pb2
 from ..utils import decode_varint, lz4_block_decompress
-from .map_render import MAX_MAP_PIXELS, MAX_ROOM_ID
+from .map_render import MAX_MAP_PIXELS, MAX_ROOM_ID, _font
 from .tuya_map import (
     _MAX_MAP_DIMENSION,
     CELL_OBSTACLE,
@@ -812,12 +812,7 @@ def render_map_png(
 
     # Room labels come after the trail, so they render on top of it.
     if src_centroids:
-        try:
-            font: ImageFont.ImageFont | ImageFont.FreeTypeFont = ImageFont.load_default(
-                size=max(9, round(9 * ui))
-            )
-        except TypeError:
-            font = ImageFont.load_default()
+        font = _font(max(9, round(9 * ui)))
         # White glyphs in a dark halo: readable on room fills and on the void alike.
         _LABEL_COLOR = (255, 255, 255)
         _LABEL_OUTLINE = (15, 15, 15)
