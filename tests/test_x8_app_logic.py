@@ -2,12 +2,15 @@
 
 import asyncio
 import base64
+import io
 import json
 import time
+import zlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from PIL import Image
 
 from custom_components.robovac_mqtt.api import tuya_mqtt as tm
 from custom_components.robovac_mqtt.api.legacy_commands import build_legacy_command
@@ -15,10 +18,12 @@ from custom_components.robovac_mqtt.api.legacy_parser import (
     _decode_raw_json,
     update_state_legacy,
 )
+from custom_components.robovac_mqtt.api.map_geometry import build_map_static
 from custom_components.robovac_mqtt.api.map_stream import (
     blob_to_cell,
     cell_to_blob,
     map_data_from_tuya_map,
+    render_map_png,
 )
 from custom_components.robovac_mqtt.api.tuya_map import parse_map_blob
 from custom_components.robovac_mqtt.coordinator import EufyCleanCoordinator
@@ -1500,3 +1505,43 @@ async def test_a_clean_that_ends_during_the_download_does_not_end_a_map_change(m
     with patch(f"{_MOD}.async_call_later", return_value=MagicMock()):
         await robot._async_legacy_map_freshness()
     assert robot._map_switched
+
+
+_FLOOR, _OBSTACLE, _VOID = (200, 160, 130), (20, 20, 20), (30, 30, 30)
+
+
+@pytest.mark.parametrize(
+    ("cell", "colour", "room"),
+    [
+        (2 << 2, _FLOOR, 2),
+        (2 << 2 | 1, _OBSTACLE, 2),
+        (2 << 2 | 2, _VOID, None),
+        (2 << 2 | 3, _VOID, None),
+        (31 << 2 | 1, _OBSTACLE, 31),
+        (0xF9, _OBSTACLE, None),
+        (0xFF, _VOID, None),
+    ],
+)
+def test_obstacles_and_cut_outs_in_a_room_are_not_painted_as_floor(cell, colour, room):
+    rows = [bytearray([2 << 2] * 40) for _ in range(40)]
+    for row in rows[24:32]:
+        row[16:24] = bytes([cell] * 8)
+    map_data = map_data_from_tuya_map(
+        parse_map_blob(old_header_blob([bytes(row) for row in rows]), y_up=True)
+    )
+    map_data.room_names = {}
+    image = Image.open(io.BytesIO(render_map_png(map_data, max_px=400))).convert("RGB")
+    # Rows are stored bottom up: the block is in the upper half of the picture.
+    assert image.getpixel((200, 120)) == colour
+    assert image.getpixel((200, 280)) == image.getpixel((40, 120)) == _FLOOR
+    assert map_data.room_id_at_normalized(0.5, 0.3) == room
+    assert map_data.room_id_at_normalized(0.5, 0.7) == 2
+
+    sent = build_map_static(map_data, revision=1)
+    occupancy, rooms = (
+        zlib.decompress(base64.b64decode(sent[key]))[28 * 40 + 20]
+        for key in ("occupancy", "rooms_grid")
+    )
+    assert rooms == (0 if room is None else room + 1)
+    assert occupancy & 3 == {_FLOOR: 2, _OBSTACLE: 1, _VOID: 0}[colour]
+    assert bool(occupancy >> 2) is (room is not None and colour == _OBSTACLE)

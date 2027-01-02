@@ -110,7 +110,8 @@ every known alias and the whole path degrades cleanly to "no map" rather than ra
 - a `0pam` magic and a 24-byte header (map id, dimensions, origin, compressed and
   decompressed lengths);
 - an LZ4-compressed grid of **signed bytes** — `-1` unmapped, `-7` obstacle, `-12` wall,
-  and any value `>= 0` a room cell whose id is `cell // 4`;
+  and any value `>= 0` a room cell, `id << 2 | type`. Type 0 is floor and 1 an obstacle
+  inside the room; 2 and 3 are drawn as unmapped and do not belong to the room;
 - a trailer of tagged sections carrying the room table, virtual walls, forbidden zones
   and no-mop zones.
 

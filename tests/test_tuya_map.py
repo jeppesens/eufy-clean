@@ -355,6 +355,18 @@ def test_sentinel_cells_are_not_rooms():
     assert [r.id for r in parsed.rooms] == [2]
 
 
+@pytest.mark.parametrize(("kind", "counted"), [(0, 3), (1, 3), (2, 2), (3, 2)])
+def test_the_low_bits_of_a_cell_say_if_it_belongs_to_the_room(kind, counted):
+    """Floor and obstacles are part of the room, cut-outs are not."""
+    grid = bytearray([0xFF] * 100)
+    grid[11] = grid[12] = 2 << 2
+    grid[13] = 2 << 2 | kind
+    grid[40] = 5 << 2 | kind
+    parsed = parse_map_blob(build_blob(grid=bytes(grid), width=10, height=10))
+    expected = [(2, counted)] + ([(5, 1)] if kind < 2 else [])
+    assert [(r.id, r.cell_count) for r in parsed.rooms] == expected
+
+
 def test_cell_count_is_the_room_inventory():
     """The trailer names rooms; only the grid says which exist on this map."""
     grid = bytearray([0xFF] * 100)

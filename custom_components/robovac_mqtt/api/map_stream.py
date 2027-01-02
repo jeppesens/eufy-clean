@@ -23,6 +23,7 @@ from .tuya_map import (
     CELL_OBSTACLE,
     CELL_WALL,
     TuyaMap,
+    is_room_cell,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -284,8 +285,8 @@ def map_data_from_tuya_map(tuya_map: TuyaMap) -> MapData:
     """Convert a parsed Tuya ``0pam`` blob into renderable :class:`MapData`.
 
     One signed byte per cell becomes 2 bpp pixels (0 unknown, 1 obstacle, 2 floor)
-    plus a one-byte room mask holding ``id << 2``; Tuya rooms are 0-based, so ids
-    are offset by one. Both planes are row-flipped to cancel render_map_png's
+    plus a one-byte room mask holding ``id << 2 | type``; Tuya rooms are 0-based, so
+    ids are offset by one. Both planes are row-flipped to cancel render_map_png's
     Y-flip.
     """
     width, height = tuya_map.width, tuya_map.height
@@ -298,9 +299,11 @@ def map_data_from_tuya_map(tuya_map: TuyaMap) -> MapData:
         signed = cell - 256 if cell > 127 else cell
         if signed in (CELL_OBSTACLE, CELL_WALL):
             value = 1
-        elif signed >= 0:
-            value = 2
-            rooms[index] = (signed // 4 + 1) << 2
+        elif is_room_cell(cell):
+            # An obstacle inside a room keeps the room's id.
+            kind = cell & 3
+            value = 1 if kind else 2
+            rooms[index] = (signed // 4 + 1) << 2 | kind
         else:  # CELL_UNMAPPED and anything unrecognised
             value = 0
         if value:

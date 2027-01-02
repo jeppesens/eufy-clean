@@ -5,7 +5,8 @@ Tuya cloud storage and parses it locally, which is what makes a room list
 available at all. The wire layout is documented inline below.
 
 Grid cells are signed bytes: -1 unmapped, -7 obstacle, -12 wall, and >=0 a room
-cell whose id is ``cell // 4`` (room 0 reads 0, room 1 reads 4, ...).
+cell, ``id << 2 | type`` (room 0 reads 0, room 1 reads 4, ...). Type 0 is floor and 1
+an obstacle; 2 and 3 are left out of the room, as the eufy app does.
 """
 
 from __future__ import annotations
@@ -344,16 +345,20 @@ def _split_old_sections(tail: bytes) -> dict[int, tuple[int, bytes]]:
     return sections
 
 
+def is_room_cell(cell: int) -> bool:
+    """Whether an unsigned grid byte is the floor of a room or an obstacle in it."""
+    return cell < 128 and cell & 3 < 2
+
+
 def _room_cell_counts(grid: bytes) -> dict[int, int]:
     """Return ``{room_id: cell_count}`` — the trailer names rooms, but only the
     grid says which exist on this map.
     """
     counts: dict[int, int] = {}
     for cell in grid:
-        signed = cell - 256 if cell > 127 else cell
-        if signed < 0:
+        if not is_room_cell(cell):
             continue
-        room_id = signed // 4
+        room_id = cell // 4
         counts[room_id] = counts.get(room_id, 0) + 1
     return counts
 
