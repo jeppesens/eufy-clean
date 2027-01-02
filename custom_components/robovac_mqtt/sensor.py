@@ -369,9 +369,8 @@ async def async_setup_entry(
         ]
 
         # Accessory Sensors. Filter/brushes/sensor are universal; cleaning tray
-        # and mopping cloth only exist on mop-capable (novel) devices; dust bag
-        # and sewage tank filter only on models whose MODEL_ACCESSORY_MAX_LIFE
-        # entry lists them.
+        # and mopping cloth only exist on mop-capable (novel) devices; the rest
+        # only on models whose MODEL_ACCESSORY_MAX_LIFE entry lists them.
         # Novel devices only get a sensor for accessories their lifespan table
         # lists, so a new accessory added here must also be added to the table
         # of every model that has it (ACCESSORY_MAX_LIFE for models without an
@@ -381,6 +380,12 @@ async def async_setup_entry(
             ("main_brush_usage", "Rolling Brush Remaining", "mdi:broom", None),
             ("side_brush_usage", "Side Brush Remaining", "mdi:broom", None),
             ("sensor_usage", "Sensor Remaining", "mdi:eye-outline", None),
+            (
+                "brush_guard_usage",
+                "Brush Guard Remaining",
+                "mdi:shield-outline",
+                (API_TYPE_NOVEL,),
+            ),
             (
                 "scrape_usage",
                 "Cleaning Tray Remaining",
@@ -395,12 +400,80 @@ async def async_setup_entry(
                 "mdi:filter-outline",
                 (API_TYPE_NOVEL,),
             ),
+            # The T210T's app reset clears this counter, not dirty_waterfilter (#230).
+            (
+                "sewage_tank_filter_usage",
+                "Sewage Tank Filter Remaining",
+                "mdi:filter-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "cleaner_usage",
+                "Cleaner Remaining",
+                "mdi:bottle-tonic-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            ("fragrance_usage", "Fragrance Remaining", "mdi:scent", (API_TYPE_NOVEL,)),
+            (
+                "filter_maintenance_usage",
+                "Filter Maintenance Remaining",
+                "mdi:air-filter",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "main_brush_maintenance_usage",
+                "Rolling Brush Maintenance Remaining",
+                "mdi:broom",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "side_brush_maintenance_usage",
+                "Side Brush Maintenance Remaining",
+                "mdi:broom",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "sensor_maintenance_usage",
+                "Sensor Maintenance Remaining",
+                "mdi:eye-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "swivel_wheel_maintenance_usage",
+                "Swivel Wheel Maintenance Remaining",
+                "mdi:cog-outline",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "filter_tray_maintenance_usage",
+                "Filter Tray Maintenance Remaining",
+                "mdi:tray",
+                (API_TYPE_NOVEL,),
+            ),
+            (
+                "dirty_water_reservoir_maintenance_usage",
+                "Dirty Water Reservoir Maintenance Remaining",
+                "mdi:water-off-outline",
+                (API_TYPE_NOVEL,),
+            ),
         ]
         max_life_table = MODEL_ACCESSORY_MAX_LIFE.get(
             coordinator.device_model, ACCESSORY_MAX_LIFE
         )
 
+        # Retain the X10 and C20 entity IDs and intervals, but read the timers
+        # that the app actually clears when the sensors or tray are cleaned.
+        usage_sources = {}
+        if coordinator.device_model in ("T2351", "T2280"):
+            usage_sources = {
+                "sensor_usage": "sensor_maintenance_usage",
+                "scrape_usage": "filter_tray_maintenance_usage",
+                # On these models the scrape counter tracks guard wear.
+                "brush_guard_usage": "scrape_usage",
+            }
+
         for attr, name, icon, supported_api_types in accessories:
+            source = usage_sources.get(attr, attr)
             # Novel devices only get the accessories their lifespan table lists
             # (scalar devices are gated by accessory_available below).
             if (
@@ -417,8 +490,11 @@ async def async_setup_entry(
                 state: VacuumState,
                 a: str = attr,
                 life: dict[str, int] = max_life_table,
+                usage_attr: str = source,
             ) -> int | None:
-                usage = getattr(state.accessories, a) or 0
+                usage = getattr(state.accessories, usage_attr)
+                if usage is None:
+                    return None
                 if state.api_type == "scalar":
                     max_h = SCALAR_ACCESSORY_MAX_LIFE.get(a)
                     if not max_h:
@@ -433,8 +509,11 @@ async def async_setup_entry(
                 state: VacuumState,
                 a: str = attr,
                 life: dict[str, int] = max_life_table,
+                usage_attr: str = source,
             ) -> dict[str, Any]:
-                usage = getattr(state.accessories, a) or 0
+                usage = getattr(state.accessories, usage_attr)
+                if usage is None:
+                    return {}
                 if state.api_type == "scalar":
                     max_h = SCALAR_ACCESSORY_MAX_LIFE.get(a, 0)
                     used_h = usage / 60
