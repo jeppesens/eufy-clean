@@ -782,6 +782,17 @@ MODEL_ACCESSORY_MAX_LIFE = {
         "side_brush_maintenance_usage": 30,
         "swivel_wheel_maintenance_usage": 60,
     },
+    # Omni C20: intervals from the app's Maintain and Replace tabs. The dust bag
+    # counter is reported too, but its interval isn't known yet.
+    "T2280": {
+        **ACCESSORY_MAX_LIFE,
+        "main_brush_usage": 180,
+        "brush_guard_usage": 180,
+        "filter_maintenance_usage": 15,
+        "main_brush_maintenance_usage": 30,
+        "side_brush_maintenance_usage": 30,
+        "swivel_wheel_maintenance_usage": 60,
+    },
     # L60 SES: values from the app's Accessories screen. No mop, tray or
     # sensor-cleaning interval; the station's dust bag is tracked instead.
     "T2277": {

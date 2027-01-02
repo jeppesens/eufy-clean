@@ -461,14 +461,14 @@ async def async_setup_entry(
             coordinator.device_model, ACCESSORY_MAX_LIFE
         )
 
-        # Retain the X10 entity IDs and intervals, but read the timers that
-        # the app actually clears when the sensors or tray are cleaned.
+        # Retain the X10 and C20 entity IDs and intervals, but read the timers
+        # that the app actually clears when the sensors or tray are cleaned.
         usage_sources = {}
-        if coordinator.device_model == "T2351":
+        if coordinator.device_model in ("T2351", "T2280"):
             usage_sources = {
                 "sensor_usage": "sensor_maintenance_usage",
                 "scrape_usage": "filter_tray_maintenance_usage",
-                # On the X10 the original scrape counter tracks guard wear.
+                # On these models the scrape counter tracks guard wear.
                 "brush_guard_usage": "scrape_usage",
             }
 

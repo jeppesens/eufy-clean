@@ -298,6 +298,76 @@ def test_x10_accessory_snapshot():
         assert life[field] - getattr(state.accessories, field) == remaining
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (
+            "TApKCgIIEhICCBIaAggSIgIIEioCCBIyAggPOgMI/wtqAggPmgECCBLCAiEKAggSEgIIEhoCCBIiAggSMgMI/ws6AggSQgIID2ICCA8=",
+            {
+                "Filter Remaining": 342,
+                "Rolling Brush Remaining": 162,
+                "Side Brush Remaining": 162,
+                "Brush Guard Remaining": 162,
+                "Mopping Cloth Remaining": 165,
+                "Filter Maintenance Remaining": 0,
+                "Rolling Brush Maintenance Remaining": 12,
+                "Side Brush Maintenance Remaining": 12,
+                "Cleaning Tray Remaining": 15,
+                "Sensor Remaining": 42,
+                "Swivel Wheel Maintenance Remaining": 42,
+            },
+        ),
+        # Filter, sensors and tray cleaned at different times.
+        (
+            "TApKCgIIKxICCCsaAggrIgIIKyoCCCsyAggrOgMImA9qAggemgECCB/CAiEKAggJEgIIHxoCCB8iAggfMgMImA86AggfQgIIAmICCB4=",
+            {
+                "Filter Remaining": 317,
+                "Rolling Brush Remaining": 137,
+                "Side Brush Remaining": 137,
+                "Brush Guard Remaining": 137,
+                "Mopping Cloth Remaining": 137,
+                "Filter Maintenance Remaining": 6,
+                "Rolling Brush Maintenance Remaining": 0,
+                "Side Brush Maintenance Remaining": 0,
+                "Cleaning Tray Remaining": 28,
+                "Sensor Remaining": 29,
+                "Swivel Wheel Maintenance Remaining": 29,
+            },
+        ),
+    ],
+)
+async def test_c20_accessory_snapshots(
+    hass: HomeAssistant, value: str, expected: dict[str, int]
+):
+    """Two T2280 DPS 168 reports match the app's Maintain and Replace tabs.
+
+    Captured on two Omni C20s with the device timestamp removed.
+    """
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+
+    coordinator = MagicMock()
+    coordinator.device_name = "RoboVac"
+    coordinator.device_id = "test_device"
+    coordinator.device_info = {}
+    coordinator.device_model = "T2280"
+    coordinator.api_type = "novel"
+    coordinator.data, _ = update_state(
+        VacuumState(), {DPS_MAP["ACCESSORIES_STATUS"]: value}
+    )
+
+    hass.data[DOMAIN] = {"test_entry": {"coordinators": [coordinator]}}
+
+    added_entities: list = []
+    await async_setup_entry(hass, entry, added_entities.extend)
+
+    assert {
+        e._attr_name: e.native_value
+        for e in added_entities
+        if e._attr_name.endswith("Remaining")
+    } == expected
+
+
 def test_s1_pro_lifespans_come_from_the_model_table():
     """S1 Pro lifespans come from the Eufy app's accessory table; no tray."""
     s1 = MODEL_ACCESSORY_MAX_LIFE["T2080A"]

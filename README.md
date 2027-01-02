@@ -146,6 +146,11 @@ tracks replacement.
 existing Home Assistant **Reset Cleaning Tray** button resets the brush guard
 replacement counter on this model. Check any automations that press it.
 
+The **Omni C20 (T2280)** has the same sensors, plus **Filter Maintenance
+Remaining** (15 h) and **Rolling Brush Maintenance Remaining** (30 h). Its scrape
+counter also matches the app's brush guard, so the reset warning above is likely to
+apply, although the reset commands haven't been tested on a C20.
+
 ### Segment Change Detection
 When rooms are added, removed, or renamed, the integration raises a **Repair issue** under Settings → System → Repairs. Useful if you use [home-assistant-matter-hub](https://github.com/RiDDiX/home-assistant-matter-hub).
 
