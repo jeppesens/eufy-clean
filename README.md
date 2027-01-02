@@ -129,6 +129,27 @@ unnamed room displays `Room <ID>`. Doorway boundaries can briefly resolve to
 After switching maps, the position can remain in the previous coordinate frame
 until the robot moves and re-localizes.
 
+#### Robots on the Tuya cloud
+
+Legacy robots such as the X8, X8 Hybrid and X8 Pro also get these where the robot's own
+data point list has them: BoostIQ, voice volume, water level, clean type, water tank,
+mop and Wi-Fi signal.
+
+On the X8 (T2262) and X8 Hybrid (T2261) the room names and the stored no-go zones and
+walls come from the Tuya cloud, where it has them, and from the robot while it is moving.
+Until the first clean no-go zones, walls and per-room settings cannot be
+saved, because a save replaces all that the robot stores. The same applies after you
+change them in the eufy app, and after a map operation while Home Assistant was off.
+Before each save the Tuya cloud is asked for changes made in the app; without an answer
+nothing is saved. With the local transport these two models still read consumables and
+app changes from the cloud every 30 s, because the robot does not send them on the LAN.
+The map can be turned against the eufy app: the app keeps its "Rotate map" setting on the
+phone. Suction, water level and repeat count per room are offered on these two models only
+if the robot reports support for them, as in the app. Without it, a room clean takes one
+`clean_times` for all its rooms. With the local transport a full clean and a spot clean
+start over the LAN; room and zone cleans, map changes and cleans with more than one pass
+always go through the Tuya cloud.
+
 ### Accessory Reset Buttons
 Dedicated reset buttons for each consumable (filter, side brush, rolling brush, sensors, mop, cleaning tray).
 
@@ -177,7 +198,7 @@ Room segments with guaranteed unique names (duplicates auto-suffixed, e.g. `Kitc
 
 | Setting | Default | Notes |
 |---------|---------|-------|
-| Map image size | 512 px | 256 / 512 / 1024 / 2048 px |
+| Map image size | 1024 px | 256 / 512 / 1024 / 2048 px |
 | Robot marker style | Googly Eyes | Googly Eyes / Dot |
 | Desktop notification | Off | HA bell icon on robot errors |
 | Mobile notification service | *(blank)* | Select phone or type `mobile_app_name`; blank = disabled |
@@ -223,11 +244,18 @@ unavailable just because the LAN address has shifted.
 > integration debug logs that might contain it into public issues.
 
 > [!NOTE]
-> On Tuya-transport devices the map, rooms and cleaning path are not on any DPS;
-> they ride an encrypted local P2P channel. On the local Tuya transport the
-> integration keeps a P2P session open on the LAN (streaming while the robot
-> moves, refreshing while it rests) and decodes it, so you get the same
-> experience as on MQTT robots:
+> On Tuya-transport devices the map, rooms and cleaning path are not on any DPS.
+> They come from one of two sources:
+>
+> - **Tuya cloud map** (legacy robots such as the T2266): the map is downloaded
+>   from Tuya cloud storage, and the live position and cleaning trail arrive on a
+>   separate Tuya channel. Both need cloud access, with or without the LAN
+>   transport.
+> - **Local P2P channel**: on the local Tuya transport the integration keeps a
+>   P2P session open on the LAN (streaming while the robot moves, refreshing
+>   while it rests) and decodes it.
+>
+> Either way you get the same experience as on MQTT robots:
 >
 > - the room list with the names set in the app (room cleaning, HA areas/segments,
 >   the room select, tap-a-room on the bundled card);
@@ -236,16 +264,17 @@ unavailable just because the LAN address has shifted.
 >   being cleaned;
 > - the active map id, so room and zone commands target the right map.
 >
-> Verified end to end on the S1 Pro (T2080A). Other robots on local Tuya 3.3
-> start the feed too and so get the map camera, but only the S1 Pro is verified
-> to send a map over it. The channel is documented in `docs/P2P_MAP_CHANNEL.md`.
-> The P2P password comes from your Tuya Cloud session, so each new P2P connection
-> needs a fresh cloud-issued session. The feed needs Tuya protocol 3.3 and a Tuya
-> Cloud session. Without them, and over Tuya Cloud polling, no map arrives: the
-> map camera isn't created, and `zone_clean` fails with an error unless a map
-> from an earlier session with the feed is still stored. Everything else
-> (vacuum/mop mode, water level, spot and room commands, station, consumables,
-> lifetime stats) works over both transports.
+> The P2P feed is verified end to end on the S1 Pro (T2080A). Other robots on
+> local Tuya 3.3 start the feed too and so get the map camera, but only the S1
+> Pro is verified to send a map over it. The channel is documented in
+> `docs/P2P_MAP_CHANNEL.md`. The P2P password comes from your Tuya Cloud session,
+> so each new P2P connection needs a fresh cloud-issued session. The feed needs
+> Tuya protocol 3.3 and a Tuya Cloud session. On a robot without the Tuya cloud
+> map, without them and over Tuya Cloud polling no map arrives: the map camera
+> isn't created, and `zone_clean` fails with an error unless a map from an
+> earlier session with the feed is still stored. Everything else (vacuum/mop
+> mode, water level, spot and room commands, station, consumables, lifetime
+> stats) works over both transports.
 
 ### Optional: Manual room name overrides
 
@@ -290,8 +319,8 @@ Default scenes are typically 1–3; custom scenes start at 4+. Find IDs in the *
 
 Use `start_auto` with `clean_times: 2` to request two whole-house cleaning passes.
 Omit `clean_times` or set it to `1` for a single pass.
-Other values are clamped to 1 or 2, with a warning in the log.
-This option applies to novel-protocol devices; scalar and legacy (Tuya Cloud plain-value) devices ignore `clean_times`.
+Other values are clamped to 1 or 2, with a warning in the log; the X8 (T2262) and X8 Hybrid (T2261) take 1 to 3.
+This option applies to novel-protocol devices and to the X8 (T2262) and X8 Hybrid (T2261); scalar and other legacy (Tuya Cloud plain-value) devices ignore `clean_times`.
 
 ```yaml
 action: vacuum.send_command
@@ -399,6 +428,15 @@ has cleaned once (or you've edited the map in the app).
 ---
 
 ## Development
+
+### Documentation
+
+| Document | Contents |
+|----------|----------|
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | layers, transports, datapoint map, state model, entity platforms |
+| [`docs/MAP.md`](docs/MAP.md) | how the floor map, live pose and cleaning trail are obtained and drawn |
+| [`docs/MAP_WS_CONTRACT.md`](docs/MAP_WS_CONTRACT.md) | the map websocket wire format |
+| [`docs/CARD.md`](docs/CARD.md) | the bundled Lovelace card |
 
 ### Local Testing
 A `docker-compose.yml` is included for local development:
