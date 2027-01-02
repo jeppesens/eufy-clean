@@ -283,6 +283,17 @@ def _complete_rooms():
     ]
 
 
+@pytest.mark.parametrize("name", ["Hall", "Küche", "Köök 2", "寝室", 'The "den"'])
+def test_rename_room_sends_the_name_as_plain_utf8(name):
+    result = build_legacy_command("rename_room", room_id=3, name=name)
+    assert list(result) == ["124"]
+    body = base64.b64decode(result["124"])
+    doc = json.loads(body)
+    assert doc["method"] == "renameRoom"
+    assert doc["data"] == {"roomId": 3, "newName": name}
+    assert name.replace('"', '\\"').encode() in body
+
+
 def test_set_room_custom_builds_the_document_when_declared_complete():
     result = build_legacy_command(
         "set_room_custom", map_id=3, room_config=_complete_rooms(), complete=True

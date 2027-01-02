@@ -45,7 +45,8 @@ _SCHEDULE_CLEAN_MODES = ("general", "customize")
 
 def _encode_raw_json(doc: dict[str, Any]) -> tuple[str, int]:
     """Serialise an RPC doc as a Tuya ``raw`` DPS: (base64, JSON byte length)."""
-    body = json.dumps(doc, separators=(",", ":")).encode()
+    # Plain UTF-8, as the eufy app sends it: no \u escapes in a room name.
+    body = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode()
     return base64.b64encode(body).decode(), len(body)
 
 
